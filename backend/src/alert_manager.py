@@ -21,10 +21,7 @@ try:  # package import
     from .log_parser import parse_timestamp
 except ImportError:  # script import (``python src/main.py``)
     from log_parser import parse_timestamp
-  try:
-    from .copilot import generate_copilot_output
-except ImportError:
-    from copilot import generate_copilot_output
+
 
 SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 BADGE_COLORS = {
@@ -81,16 +78,19 @@ def normalize_severity(value=None, risk_score=None) -> str:
 
 
 def badge_for(severity) -> str:
+    """Return the badge color for a normalized severity level."""
     return BADGE_COLORS.get(normalize_severity(severity), "blue")
 
 
 def title_for(threat_type) -> str:
+    """Return a human-readable title for a threat type."""
     return TITLES.get(
         threat_type, str(threat_type or "Security Event").replace("_", " ").title()
     )
 
 
 def severity_counts(alerts: Iterable[Dict]) -> Dict[str, int]:
+    """Count alerts by normalized severity."""
     counts = {name: 0 for name in SEVERITY_RANK}
     for alert in alerts or []:
         severity = normalize_severity(
@@ -101,6 +101,11 @@ def severity_counts(alerts: Iterable[Dict]) -> Dict[str, int]:
 
 
 def _build_alert(item: Dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> Dict:
+    # Imported here because copilot imports alert_manager (circular import).
+    try:
+        from .copilot import generate_copilot_output  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        from copilot import generate_copilot_output  # pylint: disable=import-outside-toplevel
     severity = item["severity"]
     badge = BADGE_COLORS[severity]
     title = title_for(item["type"])
@@ -134,6 +139,7 @@ def _build_alert(item: Dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> Dict
         "first_seen": first_seen,
         "last_seen": last_seen,
         "risk_score": item["risk_score"],
+        "risk_factors": item["risk_factors"],
         "occurrences": occurrences,
         "attempts": attempts,
         "copilot": generate_copilot_output({"type": item["type"], "ip": item["ip"]}),
@@ -144,6 +150,7 @@ def _build_alert(item: Dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> Dict
             "badge": badge,
             "ip": item["ip"],
             "risk_score": item["risk_score"],
+            "risk_factors": item["risk_factors"],
             "occurrences": occurrences,
             "attempts": attempts,
             "window": {
@@ -181,6 +188,7 @@ def process_alerts(
             "details": threat.get("details") or "",
             "timestamp": threat.get("timestamp"),
             "risk_score": risk_score,
+            "risk_factors": list(threat.get("risk_factors") or []),
             "occurrences": 1,
             "attempts": attempts,
             "_dt": moment,
@@ -190,7 +198,7 @@ def process_alerts(
         groups.setdefault((item["ip"], item["type"]), []).append(item)
 
     alerts: List[Dict] = []
-    for (_ip, _kind), items in groups.items():
+    for _, items in groups.items():
         items.sort(
             key=lambda entry: (
                 entry["_dt"] is None,
@@ -210,6 +218,8 @@ def process_alerts(
             if mergeable:
                 current["occurrences"] += item["occurrences"]
                 current["attempts"] += item["attempts"]
+                if item["risk_score"] > current["risk_score"]:
+                    current["risk_factors"] = item["risk_factors"]
                 current["risk_score"] = max(current["risk_score"], item["risk_score"])
                 if SEVERITY_RANK[item["severity"]] < SEVERITY_RANK[current["severity"]]:
                     current["severity"] = item["severity"]
