@@ -93,24 +93,4 @@ jobs:
           cd backend && python -m pytest -v
 
 
-  # ---------- Part C: Operations ----------
-  production:
-    name: Production Deploy and Smoke Test
-    needs: staging
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment: production   # set Required reviewers in GitHub for the approval gate
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Simulated production deploy
-        run: echo "Deploying Threat-Nexus to production"
-
-      - name: Smoke test
-        run: |
-          test -f index.html && echo "index.html present"
-          test -d backend && echo "backend present"
-          echo "Smoke tests passed"
-
-      - name: Monitoring and rollback note
-        run: echo "Monitor logs and error rate. If smoke tests fail, redeploy the previous artifact or git revert the merge."
+ 
