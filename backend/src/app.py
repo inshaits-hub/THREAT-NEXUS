@@ -28,6 +28,8 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file
 from flask_socketio import SocketIO
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 try:  # package import
     from . import (
@@ -114,6 +116,17 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
         ),
         JSON_SORT_KEYS=False,
     )
+
+    # ------------------------------------------------------ Rate limiting
+    # IP-based limits protect expensive endpoints from request flooding.
+    # Use shared storage (e.g. Redis) for multi-worker production deployments.
+    limiter = Limiter(
+        key_func=get_remote_address,
+        storage_uri=os.environ.get("RATELIMIT_STORAGE_URI", "memory://"),
+        default_limits=[],
+        headers_enabled=True,
+    )
+    limiter.init_app(app)
 
     if db_path is not None:
         database.set_db_path(db_path)
@@ -227,6 +240,7 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
 
     # --------------------------------------------------------------- upload
     @app.post("/api/v1/upload")
+    @limiter.limit(os.environ.get("UPLOAD_RATE_LIMIT", "30 per minute"))
     def upload():
         if "file" not in request.files:
             return _error('Missing log file: send multipart/form-data with a "file" field.', 400)
@@ -363,6 +377,7 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
 
     # ---------------------------------------------------------------- copilot
     @app.get("/api/v1/copilot/<int:threat_id>")
+    @limiter.limit(os.environ.get("COPILOT_RATE_LIMIT", "60 per minute"))
     def threat_playbook(threat_id: int):
         """Analyze + explain + review-only remediation for one threat."""
         row = database.get_threat(threat_id)
@@ -372,6 +387,7 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
 
     # --------------------------------------------------------------- export
     @app.get("/api/v1/export/report")
+    @limiter.limit(os.environ.get("REPORT_RATE_LIMIT", "20 per minute"))
     def export_report():
         fmt = (request.args.get("format") or "html").strip().lower()
         if fmt not in EXPORT_FORMATS:
@@ -418,6 +434,12 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
     def payload_too_large(_error_obj):
         limit_mb = app.config["MAX_CONTENT_LENGTH"] // (1024 * 1024)
         return _error(f"File too large. Maximum upload size is {limit_mb} MB.", 413)
+
+    @app.errorhandler(429)
+    def rate_limit_exceeded(_error_obj):
+        return _error(
+            "Rate limit exceeded. Please slow down and try again later.", 429
+        )
 
     @app.errorhandler(500)
     def server_error(_error_obj):
