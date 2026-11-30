@@ -31,6 +31,12 @@ jobs:
       - name: Check Python syntax (build step)
         run: python -m compileall backend src
 
+      - name: Lint with flake8
+        working-directory: backend
+        run: |
+          pip install flake8
+          flake8 src
+
       - name: Run unit tests
         working-directory: backend
         run: python -m pytest -v
@@ -86,7 +92,6 @@ jobs:
           pip install pytest
           cd backend && python -m pytest -v
 
-
   # ---------- Part C: Operations ----------
   production:
     name: Production Deploy and Smoke Test
@@ -108,3 +113,5 @@ jobs:
 
       - name: Monitoring and rollback note
         run: echo "Monitor logs and error rate. If smoke tests fail, redeploy the previous artifact or git revert the merge."
+
+ 

@@ -251,8 +251,8 @@ bonus) into the same SQLite database, so hits stream and appear in
 | `/server-status` | Apache server-status |
 
 Requester fields are sanitized/bounded and threat rows are pruned to the
-newest 50 000. The standalone FastAPI variant (its own README, decoy table
-and 26 tests) remains in `honeypot backend/`.
+newest 50 000. The older standalone FastAPI honeypot was removed; the decoys
+above are the only honeypot implementation.
 
 **SSH decoy trap** — opt-in: `SSH_DECOY_ENABLED=1` starts a TCP listener
 (default port 2222) that records the source address as a `HONEYPOT_HIT`
@@ -392,7 +392,7 @@ RISK_DECAY_LAMBDA=           # risk decay per hour (empty = 24h half-life, 0 = o
 HONEYPOT_IPS=                # honeypot destination IPs; sources hitting them get +20 risk
 HOST=127.0.0.1  PORT=5000    # API bind address
 FLASK_ENV=development        # development = reloader + Werkzeug debugger
-SECRET_KEY=...               # Flask secret
+SECRET_KEY=...  # Flask secret (required when FLASK_ENV=production)
 RISK_DECAY_LAMBDA=0.05       # scoring time-decay rate per hour
 SOCKETIO_ALLOWED_ORIGINS=*   # Socket.IO CORS origin(s)
 SSH_DECOY_ENABLED=0          # 1 = start the SSH decoy listener

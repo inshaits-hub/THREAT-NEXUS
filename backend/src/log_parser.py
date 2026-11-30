@@ -105,6 +105,8 @@ _FIREWALL_RE = re.compile(r"\bUFW BLOCK\b|\bDROP\b|iptables", re.IGNORECASE)
 # --------------------------------------------------------------------------- #
 # Timestamp helpers
 # --------------------------------------------------------------------------- #
+
+
 def _naive_utc(dt: datetime) -> datetime:
     """Drop tz info after normalizing to UTC so all times are comparable."""
     if dt.tzinfo is not None:
