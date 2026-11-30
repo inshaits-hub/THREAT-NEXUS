@@ -6,6 +6,8 @@ Group 03 · Software Construction and Development
 
 [![CI/CD](https://github.com/inshaits-hub/THREAT-NEXUS/actions/workflows/pipeline.yml/badge.svg)](https://github.com/inshaits-hub/THREAT-NEXUS/actions/workflows/pipeline.yml)
 
+Live dashboard: <https://inshaits-hub.github.io/THREAT-NEXUS/>
+
 ---
 
 ## Table of Contents
@@ -35,7 +37,7 @@ Group 03 · Software Construction and Development
 - **Rule-based detection**: SSH brute force, SQL injection, XSS, directory traversal, request-rate anomalies, off-hours administrative activity, and path/port scans.
 - **Explainable risk scoring** from 0 to 100, with time decay and a list of the factors behind each score.
 - **Alert management**: severity normalisation (LOW, MEDIUM, HIGH, CRITICAL), duplicate merging and dashboard-ready payloads.
-- **Security Copilot**: a rule and template engine that explains a threat and proposes remediation steps for human review. It never executes commands.
+- **Security Copilot**: a rule and template engine that explains a threat and proposes remediation steps for human review. It never executes commands. It is a backend capability (`GET /api/v1/copilot/<threat_id>`); the dashboard has no Copilot page.
 - **Real-time alerts** pushed to the dashboard through Socket.IO (`threat_alert` event).
 - **Deception**: HTTP decoy routes and an optional SSH decoy listener that record attacker interaction as threat events.
 - **Reports**: downloadable HTML and JSON reports.
@@ -91,26 +93,21 @@ Indexes: `idx_logs_ip`, `idx_logs_timestamp`, `idx_threats_ip`, `idx_threats_sev
 THREAT-NEXUS/
 ├── .github/workflows/pipeline.yml   # CI/CD pipeline
 ├── backend/
-│   ├── src/
-│   │   ├── app.py                   # Flask app, REST API, Socket.IO
-│   │   ├── main.py                  # Command-line interface
-│   │   ├── log_parser.py
-│   │   ├── auth_analyzer.py
-│   │   ├── threat_detector.py
-│   │   ├── alert_manager.py
-│   │   ├── scoring.py
-│   │   ├── copilot.py
-│   │   ├── report_generator.py
-│   │   ├── database.py
-│   │   ├── honeypot.py
-│   │   └── ssh_decoy.py
-│   ├── tests/                       # 260 pytest tests
+│   ├── src/                         # app, CLI, analysis modules, database, deception
+│   ├── tests/                       # 293 pytest tests in 16 files
+│   ├── samples/demo.log             # demo log (auth + nginx + syslog)
+│   ├── scripts/build_demo_db.py     # pre-load a demo database
+│   ├── Dockerfile                   # gunicorn image, non-root, HEALTHCHECK
+│   ├── docker-compose.yml           # API-only compose (api + one-shot cli)
 │   ├── requirements.txt
-│   └── .env.example
+│   ├── .flake8                      # flake8 settings (100 characters)
+│   ├── .env.example
+│   └── README.md                    # backend details: modules, rules, schema
 ├── frontend/                        # Static dashboard (HTML, CSS, JS)
-├── deploy/                          # Deployment files (Nginx etc.)
-├── samples/demo.log                 # Demo log for trying the platform
-├── docker-compose.yml
+├── deploy/nginx.conf                # serves frontend/ and proxies /api/
+├── docker-compose.yml               # full stack: api + web (Nginx)
+├── .env.example                     # WEB_PORT, SECRET_KEY for the full stack
+├── index.html                       # landing page and API contract
 └── README.md
 ```
 
@@ -140,26 +137,43 @@ cp .env.example .env        # then edit the values (at least SECRET_KEY)
 python src/app.py           # API on http://127.0.0.1:5000
 ```
 
-Serve the `frontend/` folder over HTTP (the dashboard does not work from `file://`), for example:
+Add `./run_web.sh --demo` (macOS/Linux) or `python scripts/build_demo_db.py --fresh` before starting the API to pre-load the demo data.
+
+Serve the `frontend/` folder over HTTP in a second terminal (the dashboard does not work from `file://`):
 
 ```bash
-cd ../frontend
-python -m http.server 8080
+cd frontend
+python -m http.server 8123
+# open http://127.0.0.1:8123
 ```
 
-By default the dashboard talks to the API through the `api-base-url` meta tag in its HTML pages. For a local backend, point it at `http://127.0.0.1:5000/api/v1`.
+On `localhost` or `127.0.0.1` the dashboard targets the API at `http://127.0.0.1:5000` automatically, and the status badge shows **Live backend**. To use another API address, set the `api-base-url` meta tag in the page `<head>`:
+
+```html
+<meta name="api-base-url" content="https://api.example.com/api/v1">
+```
 
 ### Run with Docker Compose
 
-```bash
-docker compose up --build
-```
+Two compose files exist:
 
-Nginx serves the dashboard and proxies `/api/` and Socket.IO to the API. See `docker-compose.yml` for the exposed ports.
+| Command | Where | Result |
+| --- | --- | --- |
+| `docker compose up --build` | repository root | Full stack: dashboard on <http://localhost:8080> (set `WEB_PORT` in `.env` to change it) and API behind Nginx. |
+| `docker compose up --build` | `backend/` | API only on <http://localhost:5000>. |
+| `docker compose run --rm cli` | `backend/` | One-shot CLI run. |
+| `docker compose down -v` | either | Stop and discard the database and reports. |
 
 ### Try it with the demo log
 
-Upload `samples/demo.log` on the Upload page (or `POST` it to `/api/v1/upload`). Expected result: 36 events parsed, 7 threats found, 1 of them critical.
+Upload `backend/samples/demo.log` on the Upload page, or send it to the API:
+
+```bash
+cd backend
+curl -F "file=@samples/demo.log" http://127.0.0.1:5000/api/v1/upload
+```
+
+Expected result: 36 events parsed, 7 threats found, 1 of them critical (riskiest IP `203.0.113.45`).
 
 ## Configuration
 
@@ -171,11 +185,12 @@ Settings come from environment variables. `.env.example` documents the defaults;
 | `REPORTS_DIR` | Report output folder | `reports` |
 | `MAX_UPLOAD_MB` | Maximum upload size | `16` |
 | `ANALYSIS_THRESHOLD` | Brute-force threshold: an alert is raised when failed logins exceed it | `5` |
-| `RISK_DECAY_LAMBDA` | Risk score decay rate per hour | empty (see [Known Limitations](#known-limitations)) |
-| `HONEYPOT_IPS` | Honeypot IP addresses that add a risk bonus | empty |
+| `RISK_DECAY_LAMBDA` | Risk score decay rate per hour | empty: `threat_detector.py` uses a 24-hour half-life (about 0.029), `scoring.py` uses 0.05 (see [Known Limitations](#known-limitations)) |
+| `HONEYPOT_IPS` | Honeypot IP addresses that add a risk bonus (+20 in `threat_detector.py`) | empty |
 | `SOCKETIO_ALLOWED_ORIGINS` | Allowed Socket.IO origins | `*` |
 | `SSH_DECOY_ENABLED` | Enable the SSH decoy listener | `0` (off) |
-| `SECRET_KEY` | Flask secret key | placeholder, **must be replaced in production** |
+| `FLASK_ENV` | `development` enables debug mode; use `production` for any shared deployment | `development` |
+| `SECRET_KEY` | Flask secret key | placeholder. With `FLASK_ENV=production` the app refuses to start if the key is missing, empty or a placeholder |
 
 ## REST API
 
@@ -189,7 +204,7 @@ All endpoints are under `/api/v1`.
 | POST | `/upload` | Upload a `.log` or `.txt` file; parse, analyse and store it. |
 | GET | `/threats` | List stored threats, filterable by `ip`, `severity` and `limit`. |
 | GET | `/copilot/<threat_id>` | Explanation and remediation suggestions for one stored threat. |
-| GET | `/export/report` | Download an HTML or JSON report. |
+| GET | `/export/report` | Download an HTML or JSON report (`?format=html` or `json`). |
 | GET | `/events` | Parsed log events. |
 
 Errors are returned as JSON for status codes 400, 404, 405, 413 and 500.
@@ -207,10 +222,12 @@ Analyse a log file without starting the server:
 
 ```bash
 cd backend
+python src/main.py --log samples/demo.log --export html
+python src/main.py --log a.log b.log --export both --threshold 3
 python src/main.py --help
 ```
 
-The CLI uses the same analysis modules as the API.
+The CLI uses the same analysis modules as the API. See `backend/README.md` for every flag.
 
 ## Dashboard
 
@@ -218,7 +235,7 @@ Pages: Overview (`index.html`), Threats (`threats.html`), Threat detail (`threat
 
 Pages can be checked without a backend by adding a mock option to the URL: `?mock=1` (sample data), `?mock=empty` (empty state) and `?mock=error` (error banner with Retry).
 
-The **Live** badge on the Threats page shows that the Socket.IO connection is working. New alerts appear without a refresh.
+The **Live** badge on the Threats page shows that the Socket.IO connection is working, and new alerts then appear without a refresh. Live alerts work with the local and Docker Compose set-ups; on the hosted demo server the badge shows *Disconnected* (see [Known Limitations](#known-limitations)).
 
 ## Detection Rules and Scoring
 
@@ -239,7 +256,7 @@ The **Live** badge on the Threats page shows that the Socket.IO connection is wo
 - Honeypot hit: +80.
 - Default decay: 0.05 per hour.
 
-`threat_detector.py` also computes per-IP risk scores with its own constants (see [Known Limitations](#known-limitations)).
+`threat_detector.py` also computes per-IP risk scores with its own constants (honeypot bonus +20, 24-hour half-life). See [Known Limitations](#known-limitations).
 
 ## Deception (Honeypot and SSH Decoy)
 
@@ -249,7 +266,7 @@ The **Live** badge on the Threats page shows that the Socket.IO connection is wo
 
 ## Testing
 
-THREAT-NEXUS has **260 automated pytest tests** (258 original and 2 regression tests added in the bug lab). The original tests cover **92%** of the backend source code. The suite runs in about 3 seconds on Linux and about 10 seconds on a Windows laptop.
+THREAT-NEXUS has **293 automated pytest tests in 16 files**, and all pass (run on Windows, Python 3.13.5, 30 November 2026). Coverage of the backend source is **93%** (1,550 statements, 116 missed). The suite runs in about 10 to 14 seconds on Windows and about 3 seconds on Linux.
 
 ```bash
 cd backend
@@ -260,17 +277,17 @@ pip install pytest-cov
 python -m pytest --cov=src                 # coverage
 ```
 
-> Always run the tests from `backend/`. Running pytest from the repository root also collects stray test files outside `backend/tests/` that fail to load.
+> Always run the tests from `backend/`. Running pytest from the repository root can collect stray test files outside `backend/tests/` that fail to load.
 
 | Level | Tools | Files |
 | --- | --- | --- |
-| Unit | pytest | `test_parser.py`, `test_threats.py`, `test_scoring.py`, `test_risk_scoring.py`, `test_copilot.py`, `test_reports.py` |
-| Route (API) | pytest + Flask test client | `test_api.py`, `test_honeypot_flask.py` |
+| Unit | pytest | `test_parser.py`, `test_log_parser_basics.py`, `test_threats.py`, `test_alert_manager.py`, `test_scoring.py`, `test_risk_scoring.py`, `test_copilot.py`, `test_reports.py` |
+| Route (API) | pytest + Flask test client | `test_api.py`, `test_honeypot_flask.py`, `test_secret_key.py` |
 | Integration | pytest, Flask-SocketIO test client | `test_socketio.py`, `test_streaming.py`, `test_cli.py`, `test_ssh_decoy.py` |
 | Regression | pytest | `test_import_regression.py` |
 | Manual UI | Browser, `?mock=` modes | Dashboard pages |
 
-Shared fixtures live in `conftest.py`.
+Shared fixtures live in `conftest.py`. The lowest-covered module is `app.py` (81%).
 
 **Definition of Done:** `python -m pytest` passes in `backend/`; new behaviour has a test; a bug fix has a test that fails before the fix and passes after it; coverage of the changed module does not drop; CI is green; another member has reviewed the pull request.
 
@@ -280,7 +297,7 @@ One workflow, `.github/workflows/pipeline.yml` ("Threat-Nexus CI/CD Pipeline"), 
 
 | Job | What it does | Runs when |
 | --- | --- | --- |
-| Build and Unit Tests | Installs Python 3.11 and requirements, compiles all Python files as a syntax check, runs `python -m pytest -v` from `backend/` | Every run |
+| Build and Unit Tests | Installs Python 3.11 and requirements, compiles all Python files as a syntax check, lints `backend/src` with flake8, runs `python -m pytest -v` from `backend/` | Every run |
 | Package Artifact | `docker compose build`, zips the project as `threat-nexus-build.zip` and uploads it as an artifact | After tests pass |
 | Deploy to Staging and Integration Tests | Unpacks the artifact (simulated deployment) and runs the tests again | After packaging |
 | Production Deploy and Smoke Test | Simulated production deployment and smoke test | Only on `main` |
@@ -293,7 +310,7 @@ One workflow, `.github/workflows/pipeline.yml` ("Threat-Nexus CI/CD Pipeline"), 
 
 | Branch | Purpose |
 | --- | --- |
-| `main` | Stable code, shown in the demo. Changes only through pull requests (ruleset *Main Branch Protection*). |
+| `main` | Stable code, shown in the demo. Changes only through pull requests (ruleset *Main Branch Protection*: 1 approval, code-owner review, resolved conversations, required CI checks). |
 | `development` | Integration branch where finished work is combined and tested before reaching `main`. |
 | `insha_dev`, `fariha_dev`, `izza_dev`, `barira_dev` | One personal branch per member. |
 | `fix/*`, `feature/*` | Short-lived topic branches for one bug fix or one task. |
@@ -333,7 +350,7 @@ Example: `fix: move copilot import inside _build_alert to break circular import`
 
 ## Coding Standards
 
-- PEP 8 style (`snake_case`, `UPPER_CASE` constants, `CapWords` classes), checked with flake8.
+- PEP 8 style (`snake_case`, `UPPER_CASE` constants, `CapWords` classes), checked with flake8 (`backend/.flake8`, 100 characters; also run in CI).
 - Type hints on function signatures; every module starts with `from __future__ import annotations`.
 - A module docstring in every module and docstrings on public functions.
 - Parameterized SQL only: values reach SQLite through `?` placeholders, never string concatenation.
@@ -343,20 +360,18 @@ Example: `fix: move copilot import inside _build_alert to break circular import`
 
 ## Known Limitations
 
-| # | Limitation | Planned action |
+| # | Limitation | Status / planned action |
 | --- | --- | --- |
-| 1 | **Two scoring implementations.** `scoring.py` uses a honeypot bonus of 80 and decay of 0.05/hour; `threat_detector.py` uses a bonus of 20 and a 24-hour half-life (about 0.029/hour). | Choose one source of truth. |
-| 2 | **Default secret key.** A deployment that forgets to set `SECRET_KEY` runs with a publicly known placeholder. | Refuse to start in production without a real key. |
-| 3 | **No lint configuration.** There is no `.flake8`, and CI does not run flake8. | Add `.flake8` with one agreed line length and a CI lint step. |
-| 4 | **Docstring coverage is 46%** (106 of 121 functions have return type hints). | Add docstrings, starting with `insert_threats()` and the route handlers in `app.py`. |
-| 5 | **No dedicated `test_database.py`**, and `app.py` has the lowest coverage (81%). | Add direct database tests and tests for error handlers and Socket.IO events. |
-| 6 | **Two stray test files** sit outside `backend/tests/`. | Move or delete them. |
-| 7 | **Ruleset has no required status checks**, so a green pipeline is a team agreement, not a technical block. | Add the CI jobs as required checks on `main`. |
-| 8 | **No protection rules on the staging and production environments.** | Add required reviewers to production. |
-| 9 | **Both deployments in the pipeline are simulated.** | Add real integration tests and deployment. |
-| 10 | **Hosted deployment differs from a local run**: different risk scores for the same file, and live alerts show *Disconnected* on the hosted server (Socket.IO does not connect through the hosting). | Compare deployed environment variables and code version with the repository; live alerts work with the local and Docker Compose set-ups. |
-| 11 | **Regression tests can pass from the module cache** because both imports run in one process. | Run each import in a subprocess. |
-| 12 | **CI warns about Node.js 20 deprecation** for the pinned actions. | Update the actions when Node.js 24 versions are released. |
+| 1 | **Two scoring implementations.** `scoring.py` uses a honeypot bonus of 80 and decay of 0.05/hour; `threat_detector.py` uses a bonus of 20 and a 24-hour half-life (about 0.029/hour). | Open. Make `scoring.py` the single source of truth. |
+| 2 | **Docstring and type-hint coverage.** 56 of 121 functions (46%) have a docstring, and 106 of 121 (88%) have a return type hint. `db_path` and `conn` in `database.py` are untyped. | Open. Start with `insert_threats()` and the route handlers in `app.py`. |
+| 3 | **No dedicated `test_database.py`**, and `app.py` has the lowest coverage (81%, 38 statements missed). | Open. Add direct database tests and tests for error handlers and Socket.IO events. |
+| 4 | **Stray test files** outside `backend/tests/` never run in CI. | Open. Move them into `backend/tests/` or delete them. |
+| 5 | **Both deployments in the pipeline are simulated.** | Accepted. Add real integration tests and deployment as future work. |
+| 6 | **Hosted deployment differs from a local run**: different risk scores for the same file, and live alerts show *Disconnected* on the hosted server (Socket.IO does not connect through the hosting). | Open. Compare deployed environment variables and code version with the repository. Live alerts work locally and with Docker Compose. |
+| 7 | **Regression tests can pass from the module cache** because both imports run in one process. | Open. Run each import in a subprocess. |
+| 8 | **CI warns about Node.js 20 deprecation** for the pinned actions. | Open. Update the actions when Node.js 24 versions are released. |
+
+Fixed since the first release: default `SECRET_KEY` (the app now refuses to start in production without a real key), missing flake8 configuration and CI lint step, empty required-checks list on `main`, and missing protection rules on the staging and production environments.
 
 ## Team
 
@@ -364,4 +379,4 @@ Group 03: Insha (`inshaits-hub`), Barira Sohail Khan (`barira-sohail`), Izza Mar
 
 ## Documentation
 
-Full project documentation (architecture, construction principles, Git workflow, testing, code review, CI, bug lab and review checklist) is delivered with the course submission.
+Full project documentation (architecture, construction principles, Git workflow, testing, code review, CI, bug lab and review checklist) is delivered with the course submission. Backend details (every module, flag, rule and schema) are in [`backend/README.md`](backend/README.md).
