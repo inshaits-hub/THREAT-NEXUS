@@ -1,0 +1,10 @@
+# Used by the root-context build of deploy/Dockerfile.web.
+# (The API image builds from ./backend and has its own backend/.dockerignore.)
+.git
+.github
+.env
+.venv
+backups
+backend
+**/__pycache__
+**/*.pyc
