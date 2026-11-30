@@ -1,9 +1,15 @@
 # ---------------------------------------------------------------------------
-# Full-stack deployment: Flask API + nginx serving the dashboard.
+# Full-stack deployment: Flask API + nginx serving the dashboard + backups.
 #
 #   docker compose up --build          dashboard on http://localhost:8080
 #   docker compose exec api python src/main.py --log samples/demo.log
-#   docker compose down -v             stop and discard the database
+#   docker compose down                stop (data is kept in the volumes)
+#   docker compose down -v             stop and DISCARD the database
+#
+# Database backups are written to ./backups on the host every
+# BACKUP_INTERVAL_HOURS (default 24) and the newest BACKUP_KEEP (default 7)
+# are kept. ./backups survives "down -v". See deploy/backup_db.py for the
+# restore steps.
 #
 # The browser only ever talks to nginx: pages come from the same origin as
 # /api/, so config.js uses its default BASE_URL "/api/v1" and there is no
@@ -15,8 +21,8 @@
 services:
   api:
     build: ./backend
-    image: insha-backend
-    container_name: insha-api
+    image: threat-nexus-api
+    container_name: threat-nexus-api
     # Not published to the host: only nginx needs to reach it, over the
     # compose network. Publish it explicitly if you want direct API access.
     expose:
@@ -52,13 +58,35 @@ services:
 
   web:
     image: nginx:1.27-alpine
-    container_name: insha-web
+    container_name: threat-nexus-web
     ports:
       - "${WEB_PORT:-8080}:80"
     volumes:
       # Read-only: the dashboard is static, nginx never writes to it.
       - ./frontend:/usr/share/nginx/html:ro
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backup:
+    # Same image as the API (Python and sqlite3 are already in it).
+    build: ./backend
+    image: threat-nexus-api
+    container_name: threat-nexus-backup
+    command: ["python", "/backup/backup_db.py"]
+    environment:
+      DB_PATH: /data/logs.db
+      BACKUP_DIR: /backups
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
+      BACKUP_KEEP: "${BACKUP_KEEP:-7}"
+    volumes:
+      # Read-write on purpose: SQLite in WAL mode needs the -shm file even
+      # for a read, so a read-only mount can fail.
+      - db-data:/data
+      - ./backups:/backups
+      - ./deploy/backup_db.py:/backup/backup_db.py:ro
     depends_on:
       api:
         condition: service_healthy
