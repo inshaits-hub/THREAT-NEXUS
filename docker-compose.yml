@@ -37,7 +37,7 @@ services:
       HONEYPOT_IPS: "${HONEYPOT_IPS:-}"
       MAX_UPLOAD_MB: "16"
       FLASK_ENV: production
-      SECRET_KEY: "${SECRET_KEY:-change-me-in-production}"
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in .env - see .env.example}"
     volumes:
       - db-data:/app/instance
       - reports-data:/app/reports
