@@ -50,6 +50,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build Docker images
+        env:
+          SECRET_KEY: ci-build-only-not-a-secret
         run: docker compose build
 
       - name: Create build artifact

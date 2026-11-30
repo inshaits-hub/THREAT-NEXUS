@@ -24,8 +24,7 @@ ENV HOST=0.0.0.0 \
     ANALYSIS_THRESHOLD=5 \
     MAX_UPLOAD_MB=16 \
     FLASK_ENV=production \
-    NO_COLOR=1 \
-    SECRET_KEY=change-me-in-production
+    NO_COLOR=1 
 
 WORKDIR /app
 
