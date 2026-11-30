@@ -90,7 +90,7 @@ jobs:
           if [ -f backend/requirements.txt ]; then pip install -r backend/requirements.txt; fi
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           pip install pytest
-                    cd backend && python -m pytest -v
+          cd backend && python -m pytest -v
 
   # ---------- Part C: Operations ----------
   production:
