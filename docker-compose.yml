@@ -57,14 +57,16 @@ services:
       retries: 3
 
   web:
-    image: nginx:1.27-alpine
+    # The dashboard and nginx.conf are baked into the image (deploy/Dockerfile.web),
+    # so the image runs without a checkout of this repository. After editing
+    # frontend/ or deploy/nginx.conf run: docker compose up --build
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    image: threat-nexus-web
     container_name: threat-nexus-web
     ports:
       - "${WEB_PORT:-8080}:80"
-    volumes:
-      # Read-only: the dashboard is static, nginx never writes to it.
-      - ./frontend:/usr/share/nginx/html:ro
-      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       api:
         condition: service_healthy

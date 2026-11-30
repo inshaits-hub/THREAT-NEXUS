@@ -29,7 +29,7 @@ jobs:
           pip install pytest
 
       - name: Check Python syntax (build step)
-        run: python -m compileall backend src
+        run: python -m compileall -q backend
 
       - name: Lint with flake8
         working-directory: backend
@@ -55,7 +55,7 @@ jobs:
         run: docker compose build
 
       - name: Create build artifact
-        run: zip -r threat-nexus-build.zip backend frontend src deploy docker-compose.yml index.html -x "*.pyc"
+        run: zip -r threat-nexus-build.zip backend frontend deploy docker-compose.yml index.html -x "*.pyc"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
