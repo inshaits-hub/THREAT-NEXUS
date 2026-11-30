@@ -113,7 +113,7 @@ decay is computed at read time.
 - Isolation invariants (test-enforced): decoy paths disjoint from real
   routes; real requests never create threats; decoy hits never reach real
   handlers
-- The FastAPI app in `honeypot backend/` remains as the standalone variant.
+- The standalone FastAPI variant was removed in fix/repo-cleanup; its decoys are covered by `src/honeypot.py`.
 
 ### 4.5 ssh_decoy.py (new)
 - `SSHDecoyServer(host, port)` — daemon thread, `accept()` loop with stop
