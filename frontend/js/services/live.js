@@ -61,7 +61,8 @@
   buildBadge();
   setStatus(false);
 
-  var socket = window.io(apiOrigin());
+  var socketOptions = config.API_TOKEN ? { auth: { token: config.API_TOKEN } } : undefined;
+  var socket = window.io(apiOrigin(), socketOptions);
 
   socket.on("connect", function () {
     setStatus(true);

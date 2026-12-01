@@ -5,10 +5,23 @@
   window.LogAnalyzer = window.LogAnalyzer || {};
   window.LogAnalyzer.services = window.LogAnalyzer.services || {};
 
-  var BASE_URL = window.LogAnalyzer.config.BASE_URL;
+  var config = window.LogAnalyzer.config;
+  var BASE_URL = config.BASE_URL;
+
+  function buildAuthHeaders(extra) {
+    var headers = Object.assign({}, extra || {});
+    if (config.API_TOKEN && !headers.Authorization) {
+      headers.Authorization = "Bearer " + config.API_TOKEN;
+    }
+    return headers;
+  }
 
   function request(path, options) {
-    return fetch(BASE_URL + path, options).then(function (response) {
+    var opts = Object.assign({}, options || {});
+    if (config.API_TOKEN) {
+      opts.headers = buildAuthHeaders(opts.headers);
+    }
+    return fetch(BASE_URL + path, opts).then(function (response) {
       if (!response.ok) {
         throw new Error("Request to " + path + " failed with HTTP status " + response.status);
       }
@@ -37,6 +50,7 @@
 
   window.LogAnalyzer.services.http = {
     BASE_URL: BASE_URL,
+    buildAuthHeaders: buildAuthHeaders,
     request: request,
     buildQueryString: buildQueryString
   };

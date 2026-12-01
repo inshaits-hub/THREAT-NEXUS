@@ -117,7 +117,10 @@
     }
     var query = Object.assign({}, params || {}, { format: "ufw" });
     var filename = "threatnexus_blocklist_" + download.formatFileStamp(new Date()) + ".sh";
-    return fetch(http.BASE_URL + "/copilot/blocklist" + http.buildQueryString(query)).then(function (response) {
+    return fetch(
+      http.BASE_URL + "/copilot/blocklist" + http.buildQueryString(query),
+      { headers: http.buildAuthHeaders ? http.buildAuthHeaders() : {} }
+    ).then(function (response) {
       if (!response.ok) {
         throw new Error("Request to /copilot/blocklist failed with HTTP status " + response.status);
       }
@@ -148,6 +151,9 @@
     return new Promise(function (resolve, reject) {
       var xhr = new XMLHttpRequest();
       xhr.open("POST", http.BASE_URL + "/upload");
+      if (config.API_TOKEN) {
+        xhr.setRequestHeader("Authorization", "Bearer " + config.API_TOKEN);
+      }
 
       xhr.upload.addEventListener("progress", function (event) {
         if (!event.lengthComputable || typeof options.onProgress !== "function") {
@@ -213,7 +219,10 @@
     var fileStamp = download.formatFileStamp(new Date());
     var filename = "report_" + fileStamp + "." + format;
 
-    return fetch(http.BASE_URL + "/export/report?format=" + encodeURIComponent(format)).then(function (response) {
+    return fetch(
+      http.BASE_URL + "/export/report?format=" + encodeURIComponent(format),
+      { headers: http.buildAuthHeaders ? http.buildAuthHeaders() : {} }
+    ).then(function (response) {
       if (!response.ok) {
         return response
           .json()

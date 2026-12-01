@@ -179,7 +179,7 @@ Settings come from environment variables. `.env.example` documents the defaults;
 
 ## Backup and Restore
 
-With `docker compose up`, the `backup` service saves a verified copy of the database to `./backups` (host folder) every `BACKUP_INTERVAL_HOURS` (default 24) and keeps the newest `BACKUP_KEEP` (default 7). Backups use SQLite's online backup API, so they are safe while the API is writing, and each one is integrity-checked before it is kept.
+With `docker compose up`, the `backup` service saves a verified copy of the database to `./backups` (host folder) every `BACKUP_INTERVAL_HOURS` (default 24) and keeps the newest `BACKUP_KEEP` (default 7). Backups use SQLite's online backup API, run `PRAGMA integrity_check` before replacing any file, and can replicate off-site via `BACKUP_OFFSITE_DIR` (secondary mounted disk) or `BACKUP_OFFSITE_CMD` (e.g. `rclone` / `aws s3 cp`).
 
 ```bash
 docker compose logs backup                                   # "[backup] wrote ..." = working
@@ -195,43 +195,23 @@ docker compose run --rm backup python scripts/backup_db.py restore /backups/<fil
 docker compose start api backup
 ```
 
-Restore refuses a corrupt backup, keeps the replaced database as `logs.db.pre-restore-<time>`, and removes stale `-wal`/`-shm` files.
+Restore refuses a corrupt backup, keeps the replaced database as `logs.db.pre-restore-<time>`, and removes stale `-wal`/`-shm` files so old WAL frames cannot replay over the restored database.
 
-**Restore drill (do this monthly, touches no live data):** restore into a scratch file and check it:
-
-```bash
-docker compose run --rm -e DB_PATH=/tmp/drill.db backup python scripts/backup_db.py restore /backups/<file>.db
-```
-
-`./backups` is on the same machine as the database. Also copy it somewhere else (another disk, cloud storage) so a lost machine does not lose the backups too.
-
-## Backup and Restore
-
-With `docker compose up`, the `backup` service saves a verified copy of the database to `./backups` (host folder) every `BACKUP_INTERVAL_HOURS` (default 24) and keeps the newest `BACKUP_KEEP` (default 7). Backups use SQLite's online backup API, so they are safe while the API is writing, and each one is integrity-checked before it is kept.
+**Monthly restore drill (touches no live data):**
 
 ```bash
-docker compose logs backup                                   # "[backup] wrote ..." = working
-docker compose exec backup python scripts/backup_db.py once  # take a backup right now
-docker compose exec backup python scripts/backup_db.py verify /backups/<file>.db
+./deploy/restore_test.sh
 ```
 
-**Restore** (stop the API first so nothing is writing):
+## Production & Internet Exposure Hardening
 
-```bash
-docker compose stop api backup
-docker compose run --rm backup python scripts/backup_db.py restore /backups/<file>.db
-docker compose start api backup
-```
+Before exposing THREAT-NEXUS beyond localhost:
 
-Restore refuses a corrupt backup, keeps the replaced database as `logs.db.pre-restore-<time>`, and removes stale `-wal`/`-shm` files.
-
-**Restore drill (do this monthly, touches no live data):** restore into a scratch file and check it:
-
-```bash
-docker compose run --rm -e DB_PATH=/tmp/drill.db backup python scripts/backup_db.py restore /backups/<file>.db
-```
-
-`./backups` is on the same machine as the database. Also copy it somewhere else (another disk, cloud storage) so a lost machine does not lose the backups too.
+- **Enable API & Socket.IO authentication:** set `API_AUTH_TOKEN` in `.env` so `/api/v1/*` (except `/api/v1/health` and honeypot decoys) and Socket.IO connections require a matching Bearer token or `X-API-Key`.
+- **Restrict CORS & Socket.IO origins:** set `CORS_ALLOWED_ORIGINS` and `SOCKETIO_ALLOWED_ORIGINS` to your exact origin (e.g. `https://threatnexus.example.com`) instead of `*`.
+- **Enable TLS & rate limiting in nginx:** mount TLS certs and `deploy/nginx-tls.conf` (which redirects HTTP→HTTPS, enforces TLS 1.2/1.3 + HSTS, and applies `limit_req` rate limits alongside `Flask-Limiter`). `deploy/nginx.conf` also enforces request rate limits and security headers out of the box.
+- **Prevent X-Forwarded-For spoofing:** `backend/docker-compose.yml` binds the API to `127.0.0.1:5000` only and sets `TRUSTED_PROXY_IPS=none`; full-stack compose restricts trusted proxies to loopback/private Docker bridge CIDRs.
+- **Bound report disk usage:** `GET /api/v1/export/report` automatically prunes older generated files in `reports/` down to `REPORT_RETENTION` (default `20`).
 
 ## REST API
 
