@@ -11,6 +11,7 @@
   var countEl = document.getElementById("threats-count");
   var searchInput = document.getElementById("threats-search");
   var severitySelect = document.getElementById("threats-filter-severity");
+  var statusSelect = document.getElementById("threats-filter-status");
   var typeSelect = document.getElementById("threats-filter-type");
   var timeSelect = document.getElementById("threats-filter-time");
   var clearFiltersButton = document.getElementById("threats-clear-filters");
@@ -32,11 +33,25 @@
   var exportFormatHtmlRadio = document.getElementById("export-format-html");
   var exportFormatJsonRadio = document.getElementById("export-format-json");
 
+  var blocklistButton = document.getElementById("threats-blocklist-button");
+  var blocklistOverlay = document.getElementById("blocklist-dialog-overlay");
+  var blocklistCloseButton = document.getElementById("blocklist-dialog-close-button");
+  var blocklistCancelButton = document.getElementById("blocklist-dialog-cancel-button");
+  var blocklistMinSeverity = document.getElementById("blocklist-min-severity");
+  var blocklistSummaryText = document.getElementById("blocklist-summary-text");
+  var blocklistCommandsBox = document.getElementById("blocklist-commands-box");
+  var blocklistNoteText = document.getElementById("blocklist-note-text");
+  var blocklistError = document.getElementById("blocklist-dialog-error");
+  var blocklistCopyButton = document.getElementById("blocklist-copy-button");
+  var blocklistDownloadButton = document.getElementById("blocklist-download-button");
+  var currentBlocklistCommands = [];
+
   var allThreats = [];
   var threatsLoadFailed = false;
   var state = {
     search: "",
     severity: "",
+    status: "",
     type: "",
     timeWindowHours: 24,
     sortDirection: "desc",
@@ -71,6 +86,9 @@
       if (state.severity && item.severity !== state.severity) {
         return false;
       }
+      if (state.status && severity.normalizeStatus(item.status) !== state.status) {
+        return false;
+      }
       if (state.type && item.type !== state.type) {
         return false;
       }
@@ -99,6 +117,10 @@
     var severityTd = document.createElement("td");
     severityTd.appendChild(severity.buildPill(item.severity));
     tr.appendChild(severityTd);
+
+    var statusTd = document.createElement("td");
+    statusTd.appendChild(severity.buildStatusPill(item.status));
+    tr.appendChild(statusTd);
 
     var typeTd = document.createElement("td");
     typeTd.className = "font-medium";
@@ -152,7 +174,7 @@
     state.page = result.page;
 
     if (result.total === 0) {
-      dom.appendMessageRow(tbody, { colspan: 6, message: "No threats match the current filters." });
+      dom.appendMessageRow(tbody, { colspan: 7, message: "No threats match the current filters." });
     } else {
       result.pageItems.forEach(function (item) {
         tbody.appendChild(buildRow(item));
@@ -167,7 +189,7 @@
 
   function renderLoadFailure() {
     dom.clear(tbody);
-    dom.appendMessageRow(tbody, { colspan: 6, message: "Couldn't load threats. Check that the backend is running." });
+    dom.appendMessageRow(tbody, { colspan: 7, message: "Couldn't load threats. Check that the backend is running." });
     rangeEl.textContent = "0 of 0";
     setButtonDisabled(prevButton, true);
     setButtonDisabled(nextButton, true);
@@ -185,6 +207,14 @@
     render();
   });
 
+  if (statusSelect) {
+    statusSelect.addEventListener("change", function () {
+      state.status = statusSelect.value;
+      state.page = 1;
+      render();
+    });
+  }
+
   typeSelect.addEventListener("change", function () {
     state.type = typeSelect.value;
     state.page = 1;
@@ -200,11 +230,15 @@
   clearFiltersButton.addEventListener("click", function () {
     state.search = "";
     state.severity = "";
+    state.status = "";
     state.type = "";
     state.timeWindowHours = 24;
     state.page = 1;
     searchInput.value = "";
     severitySelect.value = "";
+    if (statusSelect) {
+      statusSelect.value = "";
+    }
     typeSelect.value = "";
     timeSelect.value = "24";
     render();
@@ -270,7 +304,142 @@
     if (event.key === "Escape" && !exportDialogOverlay.classList.contains("hidden")) {
       closeExportDialog();
     }
+    if (event.key === "Escape" && blocklistOverlay && !blocklistOverlay.classList.contains("hidden")) {
+      closeBlocklistDialog();
+    }
   });
+
+  function loadBlocklistPreview() {
+    if (!blocklistOverlay || !api.getCopilotBlocklist) {
+      return;
+    }
+    var minSev = blocklistMinSeverity ? blocklistMinSeverity.value : "";
+    currentBlocklistCommands = [];
+    blocklistError.classList.add("hidden");
+    blocklistError.textContent = "";
+    blocklistSummaryText.textContent = "Generating...";
+    dom.clear(blocklistCommandsBox);
+    dom.setDisabled(blocklistCopyButton, true);
+    dom.setDisabled(blocklistDownloadButton, true);
+
+    api.getCopilotBlocklist(minSev ? { severity: minSev } : {})
+      .then(function (data) {
+        currentBlocklistCommands = (data.commands || []).slice();
+        blocklistSummaryText.textContent =
+          format.formatNumber(data.total_ips) + " IP(s) from " +
+          format.formatNumber(data.total_threats) + " active alert(s)";
+        blocklistNoteText.textContent = data.note || "";
+        dom.clear(blocklistCommandsBox);
+        if (currentBlocklistCommands.length === 0) {
+          var emptyLine = document.createElement("div");
+          emptyLine.className = "text-secondary";
+          emptyLine.textContent = "No active attacker IPs match this severity filter.";
+          blocklistCommandsBox.appendChild(emptyLine);
+        } else {
+          currentBlocklistCommands.forEach(function (cmd) {
+            var line = document.createElement("div");
+            line.textContent = cmd;
+            blocklistCommandsBox.appendChild(line);
+          });
+        }
+        dom.setDisabled(blocklistCopyButton, currentBlocklistCommands.length === 0);
+        dom.setDisabled(blocklistDownloadButton, false);
+      })
+      .catch(function (error) {
+        console.error(error);
+        blocklistSummaryText.textContent = "Unavailable";
+        blocklistError.textContent = "Couldn't load the Copilot blocklist. Check that the backend is running.";
+        blocklistError.classList.remove("hidden");
+      });
+  }
+
+  function openBlocklistDialog() {
+    if (!blocklistOverlay) {
+      return;
+    }
+    blocklistOverlay.classList.remove("hidden");
+    loadBlocklistPreview();
+    if (blocklistMinSeverity) {
+      blocklistMinSeverity.focus();
+    }
+  }
+
+  function closeBlocklistDialog() {
+    if (!blocklistOverlay) {
+      return;
+    }
+    blocklistOverlay.classList.add("hidden");
+    if (blocklistButton) {
+      blocklistButton.focus();
+    }
+  }
+
+  if (blocklistButton) {
+    blocklistButton.addEventListener("click", openBlocklistDialog);
+  }
+  if (blocklistCloseButton) {
+    blocklistCloseButton.addEventListener("click", closeBlocklistDialog);
+  }
+  if (blocklistCancelButton) {
+    blocklistCancelButton.addEventListener("click", closeBlocklistDialog);
+  }
+  if (blocklistOverlay) {
+    blocklistOverlay.addEventListener("click", function (event) {
+      if (event.target === blocklistOverlay) {
+        closeBlocklistDialog();
+      }
+    });
+  }
+  if (blocklistMinSeverity) {
+    blocklistMinSeverity.addEventListener("change", loadBlocklistPreview);
+  }
+  if (blocklistCopyButton) {
+    blocklistCopyButton.addEventListener("click", function () {
+      if (!currentBlocklistCommands.length) {
+        return;
+      }
+      navigator.clipboard
+        .writeText(currentBlocklistCommands.join("\n"))
+        .then(function () {
+          var label = blocklistCopyButton.querySelector("span:last-child");
+          if (label) {
+            label.textContent = "Copied";
+            setTimeout(function () {
+              label.textContent = "Copy commands";
+            }, 1500);
+          }
+        })
+        .catch(function (error) {
+          console.error(error);
+        });
+    });
+  }
+  if (blocklistDownloadButton) {
+    blocklistDownloadButton.addEventListener("click", function () {
+      var minSev = blocklistMinSeverity ? blocklistMinSeverity.value : "";
+      var label = blocklistDownloadButton.querySelector("span:last-child");
+      dom.setDisabled(blocklistDownloadButton, true);
+      if (label) {
+        label.textContent = "Downloading...";
+      }
+      api.downloadCopilotBlocklist(minSev ? { severity: minSev } : {})
+        .then(function () {
+          dom.setDisabled(blocklistDownloadButton, false);
+          if (label) {
+            label.textContent = "Download .sh";
+          }
+        })
+        .catch(function (error) {
+          console.error(error);
+          dom.setDisabled(blocklistDownloadButton, false);
+          if (label) {
+            label.textContent = "Download .sh";
+          }
+          blocklistError.textContent = "Couldn't download the blocklist script.";
+          blocklistError.classList.remove("hidden");
+        });
+    });
+  }
 
   exportDialogExportButton.addEventListener("click", function () {
     var exportFormat = exportFormatJsonRadio.checked ? "json" : "html";

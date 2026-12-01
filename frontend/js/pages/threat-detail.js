@@ -7,6 +7,7 @@
 
   var searchInput = document.getElementById("detail-search");
   var severitySelect = document.getElementById("detail-filter-severity");
+  var statusFilterSelect = document.getElementById("detail-filter-status");
   var countText = document.getElementById("detail-count-text");
   var tbody = document.getElementById("detail-tbody");
   var statusLeft = document.getElementById("detail-status-left");
@@ -19,6 +20,7 @@
 
   var severityDot = document.getElementById("detail-severity-dot");
   var severityLabel = document.getElementById("detail-severity-label");
+  var statusPillWrap = document.getElementById("detail-status-pill");
   var titleEl = document.getElementById("detail-title");
   var closeButton = document.getElementById("detail-close-button");
 
@@ -43,10 +45,24 @@
   var logLinesBox = document.getElementById("detail-log-lines-box");
   var logLinesShowAll = document.getElementById("detail-log-lines-show-all");
   var copilotSection = document.getElementById("detail-copilot-section");
+  var copilotError = document.getElementById("detail-copilot-error");
   var copilotExplanation = document.getElementById("detail-copilot-explanation");
+  var copilotWarnings = document.getElementById("detail-copilot-warnings");
   var copilotSteps = document.getElementById("detail-copilot-steps");
+  var copilotCommandsWrap = document.getElementById("detail-copilot-commands-wrap");
   var copilotCommands = document.getElementById("detail-copilot-commands");
+  var copilotCopyButton = document.getElementById("detail-copilot-copy-button");
   var copilotNote = document.getElementById("detail-copilot-note");
+  var hostSection = document.getElementById("detail-host-section");
+  var hostCountEl = document.getElementById("detail-host-count");
+  var hostListEl = document.getElementById("detail-host-list");
+  var triageSection = document.getElementById("detail-triage-section");
+  var triageUpdatedEl = document.getElementById("detail-triage-updated");
+  var triageStatusSelect = document.getElementById("detail-triage-status");
+  var triageNotesInput = document.getElementById("detail-triage-notes");
+  var triageFeedbackEl = document.getElementById("detail-triage-feedback");
+  var triageSaveButton = document.getElementById("detail-triage-save");
+  var currentCopilotCommands = [];
   var MAX_LOG_LINES_SHOWN = 6;
   var MAX_TARGET_ACCOUNTS_SHOWN = 5;
 
@@ -58,6 +74,7 @@
   function getFilteredThreats() {
     var searchTerm = searchInput.value.trim().toLowerCase();
     var severityFilter = severitySelect.value;
+    var statusFilter = statusFilterSelect ? statusFilterSelect.value : "";
 
     return allThreats
       .filter(function (item) {
@@ -69,6 +86,9 @@
           }
         }
         if (severityFilter && item.severity !== severityFilter) {
+          return false;
+        }
+        if (statusFilter && severity.normalizeStatus(item.status) !== statusFilter) {
           return false;
         }
         return true;
@@ -153,6 +173,13 @@
     footerEl.classList.add("hidden");
     logLinesSection.classList.add("hidden");
     dom.clear(riskFactorsEl);
+    if (hostSection) {
+      hostSection.classList.add("hidden");
+      dom.clear(hostListEl);
+    }
+    if (triageSection) {
+      triageSection.classList.add("hidden");
+    }
     hideCopilot();
     currentSelectedItem = null;
   }
@@ -316,8 +343,13 @@
   }
 
   function hideCopilot() {
+    currentCopilotCommands = [];
     if (copilotSection) {
       copilotSection.classList.add("hidden");
+    }
+    if (copilotError) {
+      copilotError.classList.add("hidden");
+      copilotError.textContent = "";
     }
   }
 
@@ -326,7 +358,22 @@
       return;
     }
     var playbook = data.playbook || {};
+    if (copilotError) {
+      copilotError.classList.add("hidden");
+      copilotError.textContent = "";
+    }
     copilotExplanation.textContent = data.explanation || "";
+
+    if (copilotWarnings) {
+      dom.clear(copilotWarnings);
+      var warnings = playbook.warnings || [];
+      warnings.forEach(function (warning) {
+        var row = document.createElement("div");
+        row.textContent = warning;
+        copilotWarnings.appendChild(row);
+      });
+      copilotWarnings.classList.toggle("hidden", warnings.length === 0);
+    }
 
     dom.clear(copilotSteps);
     (playbook.steps || []).forEach(function (step) {
@@ -337,14 +384,42 @@
 
     dom.clear(copilotCommands);
     var commands = playbook.commands || [];
+    currentCopilotCommands = commands.slice();
     commands.forEach(function (command) {
       var line = document.createElement("div");
       line.textContent = command;
       copilotCommands.appendChild(line);
     });
-    copilotCommands.classList.toggle("hidden", commands.length === 0);
+    if (copilotCommandsWrap) {
+      copilotCommandsWrap.classList.toggle("hidden", commands.length === 0);
+    } else {
+      copilotCommands.classList.toggle("hidden", commands.length === 0);
+    }
 
     copilotNote.textContent = playbook.note || "";
+    copilotSection.classList.remove("hidden");
+  }
+
+  function showCopilotFailure() {
+    if (!copilotSection) {
+      return;
+    }
+    currentCopilotCommands = [];
+    copilotExplanation.textContent = "";
+    if (copilotWarnings) {
+      dom.clear(copilotWarnings);
+      copilotWarnings.classList.add("hidden");
+    }
+    dom.clear(copilotSteps);
+    dom.clear(copilotCommands);
+    if (copilotCommandsWrap) {
+      copilotCommandsWrap.classList.add("hidden");
+    }
+    copilotNote.textContent = "";
+    if (copilotError) {
+      copilotError.textContent = "Couldn't load Copilot recommendations.";
+      copilotError.classList.remove("hidden");
+    }
     copilotSection.classList.remove("hidden");
   }
 
@@ -363,7 +438,11 @@
         renderCopilot(data);
       })
       .catch(function (error) {
+        if (selectedId !== requestedId) {
+          return;
+        }
         console.error(error);
+        showCopilotFailure();
       });
   }
 
@@ -445,6 +524,57 @@
     wrapper.appendChild(box);
     riskFactorsEl.appendChild(wrapper);
   }
+  function fillRelatedHostAlerts(item) {
+    if (!hostSection || !hostListEl) {
+      return;
+    }
+    dom.clear(hostListEl);
+    if (!item.ip) {
+      hostSection.classList.add("hidden");
+      return;
+    }
+    var related = allThreats.filter(function (other) {
+      return other.ip === item.ip && other.id !== item.id;
+    });
+    if (related.length === 0) {
+      hostSection.classList.add("hidden");
+      return;
+    }
+    hostCountEl.textContent = (related.length + 1) + " total for " + item.ip;
+    related.slice(0, 5).forEach(function (other) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className =
+        "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-outline-variant bg-surface-container-low/50 hover:bg-surface-container-low text-left text-[12px] transition-colors";
+      var left = document.createElement("span");
+      left.className = "truncate font-medium text-on-surface";
+      left.textContent = other.title;
+      var right = document.createElement("span");
+      right.className = "shrink-0 flex items-center gap-1.5";
+      right.appendChild(severity.buildPill(other.severity));
+      btn.appendChild(left);
+      btn.appendChild(right);
+      btn.addEventListener("click", function () {
+        selectThreat(other.id);
+      });
+      hostListEl.appendChild(btn);
+    });
+    hostSection.classList.remove("hidden");
+  }
+
+  function fillTriagePanel(item) {
+    if (!triageSection) {
+      return;
+    }
+    triageStatusSelect.value = severity.normalizeStatus(item.status);
+    triageNotesInput.value = item.notes || "";
+    triageUpdatedEl.textContent = item.updated_at ? "Updated " + item.updated_at : "";
+    triageFeedbackEl.textContent = "";
+    triageFeedbackEl.className = "text-[12px] text-secondary";
+    dom.setDisabled(triageSaveButton, false);
+    triageSection.classList.remove("hidden");
+  }
+
   function showFilledPanel(item) {
     emptyBlock.classList.add("hidden");
     headerEl.classList.remove("hidden");
@@ -456,6 +586,10 @@
     severityDot.style.backgroundColor = meta.dotHex;
     severityLabel.className = meta.textClass + " text-[11px] font-semibold uppercase tracking-[0.04em]";
     severityLabel.textContent = meta.label;
+    if (statusPillWrap) {
+      dom.clear(statusPillWrap);
+      statusPillWrap.appendChild(severity.buildStatusPill(item.status));
+    }
     titleEl.textContent = item.title;
 
     ipEl.textContent = displayIp(item.ip);
@@ -469,13 +603,15 @@
     maliciousTag.classList.toggle("hidden", riskScore < config.MALICIOUS_SCORE_THRESHOLD);
 
     fillRiskFactors(item.risk_factors);
+    fillRelatedHostAlerts(item);
+    fillTriagePanel(item);
 
     currentSelectedItem = item;
 
     targetAccountsEl.textContent = "-";
     logLinesSection.classList.add("hidden");
     loadEventsForThreat(item);
-        loadCopilot(item);
+    loadCopilot(item);
   }
 
   function renderPanel() {
@@ -586,11 +722,79 @@
     URL.revokeObjectURL(url);
   }
 
+  function handleCopyCommands() {
+    if (!currentCopilotCommands.length || !copilotCopyButton) {
+      return;
+    }
+    navigator.clipboard
+      .writeText(currentCopilotCommands.join("\n"))
+      .then(function () {
+        var label = copilotCopyButton.querySelector("span:last-child");
+        if (label) {
+          label.textContent = "Copied";
+          setTimeout(function () {
+            label.textContent = "Copy";
+          }, 1500);
+        }
+      })
+      .catch(function (error) {
+        console.error(error);
+      });
+  }
+
+  function handleSaveTriage() {
+    if (!currentSelectedItem || !api.updateThreatTriage) {
+      return;
+    }
+    var targetId = currentSelectedItem.id;
+    var payload = {
+      status: triageStatusSelect.value,
+      notes: triageNotesInput.value
+    };
+    dom.setDisabled(triageSaveButton, true);
+    triageFeedbackEl.className = "text-[12px] text-secondary";
+    triageFeedbackEl.textContent = "Saving...";
+
+    api
+      .updateThreatTriage(targetId, payload)
+      .then(function (updated) {
+        allThreats.forEach(function (entry) {
+          if (entry.id === targetId) {
+            entry.status = updated.status;
+            entry.notes = updated.notes;
+            entry.updated_at = updated.updated_at;
+          }
+        });
+        if (selectedId === targetId) {
+          render();
+          triageFeedbackEl.className = "text-[12px] text-secondary";
+          triageFeedbackEl.textContent = "Triage saved.";
+        }
+      })
+      .catch(function (error) {
+        console.error(error);
+        if (selectedId === targetId) {
+          dom.setDisabled(triageSaveButton, false);
+          triageFeedbackEl.className = "text-[12px] text-sev-critical-text";
+          triageFeedbackEl.textContent = "Couldn't save triage changes.";
+        }
+      });
+  }
+
   searchInput.addEventListener("input", render);
   severitySelect.addEventListener("change", render);
+  if (statusFilterSelect) {
+    statusFilterSelect.addEventListener("change", render);
+  }
+  if (triageSaveButton) {
+    triageSaveButton.addEventListener("click", handleSaveTriage);
+  }
 
   copyIconButton.addEventListener("click", handleCopyIp);
   copyButton.addEventListener("click", handleCopyIp);
+  if (copilotCopyButton) {
+    copilotCopyButton.addEventListener("click", handleCopyCommands);
+  }
   exportButton.addEventListener("click", handleExportJson);
 
   closeButton.addEventListener("click", function () {
