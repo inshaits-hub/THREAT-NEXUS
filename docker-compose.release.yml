@@ -59,6 +59,25 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  backup:
+    # Same image as the API; the script lives inside it (scripts/backup_db.py).
+    image: ghcr.io/inshaits-hub/threat-nexus-api:${THREAT_NEXUS_VERSION:-latest}
+    container_name: threat-nexus-backup
+    command: ["python", "scripts/backup_db.py"]
+    user: "0:0"   # ./backups is root-owned on Linux; see docker-compose.yml
+    environment:
+      DB_PATH: /data/logs.db
+      BACKUP_DIR: /backups
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
+      BACKUP_KEEP: "${BACKUP_KEEP:-7}"
+    volumes:
+      - db-data:/data
+      - ./backups:/backups
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   db-data:
   reports-data:
