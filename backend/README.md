@@ -133,10 +133,13 @@ python src/app.py             # http://localhost:5000  (HOST/PORT come from .env
 |--------|----------|-------------|
 | GET | `/api/v1/summary` | `{total_events, total_threats, critical_threats, unique_ips}` |
 | POST | `/api/v1/upload` | multipart `file` (`.log`/`.txt`) → parse → detect → store |
-| GET | `/api/v1/threats?ip=&severity=` | stored alerts (`severity=CRITICAL\|HIGH\|MED\|MEDIUM\|LOW`), each with `badge`, `title`, `risk_score`, `risk_factors`, `attempts` |
+| GET | `/api/v1/threats?ip=&severity=&status=` | stored alerts (`severity=CRITICAL\|HIGH\|MED\|MEDIUM\|LOW`, `status=OPEN\|INVESTIGATING\|RESOLVED\|FALSE_POSITIVE`), each with `badge`, `title`, `risk_score`, `risk_factors`, `attempts`, `status`, `notes` |
+| PATCH | `/api/v1/threats/<threat_id>` | update analyst triage `status` and/or `notes` for one threat |
 | GET | `/api/v1/export/report?format=` | `html` or `json`, served as a download from `reports/` |
 | GET | `/api/v1/events?limit=&ip=` | recent parsed events (live table) |
 | GET | `/api/v1/copilot/<threat_id>` | explain + review-only UFW playbook for one threat |
+| GET | `/api/v1/copilot/blocklist?severity=&format=` | deduplicated review-only UFW blocklist (`json` or `ufw`) for active threats |
+| GET | `/api/v1/hosts/<ip>` | aggregated threats, triage breakdown, and commands for one IP |
 | GET | `/api/v1/stats` | severity distribution, top risk IPs, upload history |
 | GET | `/api/v1/health` | service/DB status |
 

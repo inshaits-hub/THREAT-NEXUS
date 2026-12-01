@@ -22,18 +22,21 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Dict, Iterable, List, Optional
 PLACEHOLDER = "<ATTACKER_IP>"
 try:  # package import
-    from .alert_manager import normalize_severity, title_for
+    from .alert_manager import SEVERITY_RANK, normalize_severity, title_for
 except ImportError:  # script import (``python src/main.py``)
-    from alert_manager import normalize_severity, title_for
+    from alert_manager import SEVERITY_RANK, normalize_severity, title_for
 
 __all__ = [
     "analyze",
     "explain",
     "remediate",
     "build_playbook",
+    "build_blocklist",
+    "format_blocklist_script",
     "generate_copilot_output",
     "TEMPLATES",
     "PLACEHOLDER",
@@ -333,6 +336,144 @@ def build_playbook(threat: dict) -> dict:
         "explanation": explain(threat),
         "playbook": remediate(threat),
     }
+
+
+_INACTIVE_STATUSES = {"RESOLVED", "FALSE_POSITIVE"}
+
+
+def _safe_comment_tag(threat_type: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(threat_type or "UNKNOWN"))
+    return cleaned.strip("_") or "UNKNOWN"
+
+
+def build_blocklist(
+    threats: Iterable[dict],
+    min_severity: Optional[str] = None,
+) -> dict:
+    """Build a deduplicated, review-only UFW blocklist across active threats."""
+    threshold_rank = (
+        SEVERITY_RANK.get(normalize_severity(min_severity), 3)
+        if min_severity
+        else 3
+    )
+
+    by_ip: Dict[str, dict] = {}
+    active_threat_count = 0
+    skipped_count = 0
+
+    for threat in threats or []:
+        status = str(threat.get("status") or "OPEN").strip().upper()
+        if status in _INACTIVE_STATUSES:
+            continue
+
+        severity = normalize_severity(
+            threat.get("severity"), threat.get("risk_score")
+        )
+        rank = SEVERITY_RANK.get(severity, 3)
+        if rank > threshold_rank:
+            continue
+
+        ip = _resolve_ip(threat)
+        if ip is None:
+            skipped_count += 1
+            continue
+
+        active_threat_count += 1
+        rule_type = _safe_comment_tag(threat.get("type") or "UNKNOWN")
+        try:
+            score = int(threat.get("risk_score") or 0)
+        except (TypeError, ValueError):
+            score = 0
+
+        entry = by_ip.get(ip)
+        if entry is None:
+            by_ip[ip] = {
+                "ip": ip,
+                "highest_severity": severity,
+                "_rank": rank,
+                "max_risk_score": score,
+                "threat_count": 1,
+                "attack_types": [rule_type],
+            }
+        else:
+            entry["threat_count"] += 1
+            entry["max_risk_score"] = max(entry["max_risk_score"], score)
+            if rank < entry["_rank"]:
+                entry["_rank"] = rank
+                entry["highest_severity"] = severity
+            if rule_type not in entry["attack_types"]:
+                entry["attack_types"].append(rule_type)
+
+    ordered = sorted(
+        by_ip.values(),
+        key=lambda item: (item["_rank"], -item["max_risk_score"], item["ip"]),
+    )
+
+    entries: List[dict] = []
+    for item in ordered:
+        types = sorted(item["attack_types"])
+        tag = ", ".join(types[:2])
+        if len(types) > 2:
+            tag += f" +{len(types) - 2}"
+        entries.append(
+            {
+                "ip": item["ip"],
+                "highest_severity": item["highest_severity"],
+                "max_risk_score": item["max_risk_score"],
+                "threat_count": item["threat_count"],
+                "attack_types": types,
+                "command": (
+                    f"sudo ufw deny from {item['ip']} "
+                    f"comment 'ThreatNexus: {tag}'"
+                ),
+            }
+        )
+
+    warnings: List[str] = []
+    if skipped_count:
+        warnings.append(
+            f"Skipped {skipped_count} active threat(s) without a valid IP address."
+        )
+
+    return {
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "total_ips": len(entries),
+        "total_threats": active_threat_count,
+        "skipped_count": skipped_count,
+        "entries": entries,
+        "commands": [entry["command"] for entry in entries],
+        "warnings": warnings,
+        "note": (
+            "ThreatNexus only recommends defensive commands - review each "
+            "one and run it yourself; the platform never modifies the "
+            "firewall."
+        ),
+    }
+
+
+def format_blocklist_script(blocklist: dict) -> str:
+    """Render a review-only shell script from :func:`build_blocklist`."""
+    lines = [
+        "#!/usr/bin/env bash",
+        "# ThreatNexus Copilot - Recommended UFW Blocklist (Review Before Running)",
+        f"# Generated: {blocklist.get('generated_at', '')}",
+        f"# Active attacker IPs: {blocklist.get('total_ips', 0)} "
+        f"(from {blocklist.get('total_threats', 0)} active threat(s))",
+        f"# {blocklist.get('note', '')}",
+        "",
+    ]
+    entries = blocklist.get("entries") or []
+    if not entries:
+        lines.append("# No active attacker IPs matched the selected filter.")
+    else:
+        for entry in entries:
+            types = ", ".join(entry.get("attack_types") or [])
+            lines.append(
+                f"# {entry['ip']} | {entry['highest_severity']} "
+                f"(risk {entry['max_risk_score']}, {entry['threat_count']} alert(s): {types})"
+            )
+            lines.append(entry["command"])
+    return "\n".join(lines) + "\n"
 
 
 def generate_copilot_output(alert: dict) -> Dict[str, object]:
