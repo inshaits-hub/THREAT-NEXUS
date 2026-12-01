@@ -9,3 +9,7 @@ reports/*
 # The root .gitignore ignores *.log; the demo capture is a committed fixture.
 !samples/*.log
 
+
+# Test coverage artifacts
+.coverage
+htmlcov/

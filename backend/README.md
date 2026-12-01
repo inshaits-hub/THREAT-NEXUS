@@ -39,7 +39,6 @@ pip install -r requirements.txt
 cp .env.example .env          # optional - every setting has a built-in default
 ```
 
-<<<<<<< Updated upstream
 Dependencies (`requirements.txt`): `Flask` (API), `flask-socketio` and
 `simple-websocket` (live alerts) and `pytest` (tests). `gunicorn` is added by
 `requirements-docker.txt` for the container only. Everything else is stdlib.
@@ -47,19 +46,6 @@ The Socket.IO client example in section 4c also needs the `python-socketio`
 client package.
 
 Python 3.11 or newer. CI runs on 3.11; the tests also pass on 3.12 and 3.13.
-=======
-<<<<<<< Updated upstream
-Dependencies: `Flask` (API) and `pytest` (tests). Everything else is stdlib.
-=======
-Dependencies (`requirements.txt`): Flask (API), Flask-SocketIO and
-simple-websocket (live alerts), Redis (production rate-limit storage), and
-pytest (tests). `gunicorn` is added by `requirements-docker.txt` for the
-container only. The optional Socket.IO client package is needed only for
-external clients.
-
-Python 3.11 or newer. CI runs on 3.11; the tests also pass on 3.12 and 3.13.
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 
 ## 2. Project structure
 
@@ -80,25 +66,7 @@ backend/
 ├── samples/demo.log        # mixed auth.log + nginx + syslog capture
 ├── scripts/
 │   └── build_demo_db.py    # pre-load a database for demos/QA
-<<<<<<< Updated upstream
 ├── tests/                  # 293 tests in 16 files
-=======
-<<<<<<< Updated upstream
-├── tests/
-│   ├── conftest.py         # shared fixtures (sample logs, Flask test client)
-│   ├── test_parser.py      # regex parsing unit tests
-│   ├── test_threats.py     # threat rules, auth analytics, alert handling
-│   ├── test_reports.py     # HTML/JSON report tests
-│   ├── test_api.py         # REST API integration tests
-│   ├── test_cli.py         # end-to-end CLI tests
-│   ├── test_scoring.py     # Core 6: explainable score + time decay
-│   ├── test_copilot.py     # Core 7: copilot stages + command-safety checks
-│   ├── test_honeypot_flask.py # decoys: hits, isolation, hardening, retention
-│   ├── test_streaming.py   # Socket.IO threat_alert events
-│   └── test_ssh_decoy.py    # opt-in SSH trap listener
-=======
-├── tests/                  # backend test suite
->>>>>>> Stashed changes
 │   ├── conftest.py              # shared fixtures (sample logs, Flask test client)
 │   ├── test_parser.py           # regex parsing unit tests
 │   ├── test_log_parser_basics.py # small parser edge-case tests
@@ -116,20 +84,10 @@ backend/
 │   ├── test_streaming.py        # Socket.IO threat_alert events
 │   ├── test_socketio.py         # one live alert per stored threat after an upload
 │   ├── test_ssh_decoy.py        # opt-in SSH trap listener
-<<<<<<< Updated upstream
 │   ├── test_secret_key.py       # production refuses a missing/placeholder SECRET_KEY
 │   └── test_import_regression.py # alert_manager/copilot circular import stays fixed
-=======
-│   ├── test_auth_security.py    # sessions, CSRF, roles, CORS, headers and Socket.IO auth
-│   ├── test_provision_user.py   # explicit interactive account provisioning
-│   ├── test_secret_key.py       # production refuses a missing/placeholder SECRET_KEY
-│   └── test_import_regression.py # alert_manager/copilot circular import stays fixed
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 └── src/
     ├── app.py              # Flask REST API controller
-    ├── auth.py             # SQLite-backed sessions, CSRF and role authorization
-    ├── provision_user.py   # interactive admin/analyst account provisioning
     ├── main.py             # standalone CLI entry point
     ├── database.py         # SQLite connection, schema, queries (+ .env loader)
     ├── log_parser.py       # Core 1: regex log ingestion
@@ -204,48 +162,25 @@ python src/app.py             # http://localhost:5000  (HOST/PORT come from .env
 > enables debug mode (reloader + interactive Werkzeug debugger). That is
 > intended for local use on `127.0.0.1`. If you change `HOST` so other machines
 > can reach the API, also set `FLASK_ENV=production` — never expose the
-<<<<<<< Updated upstream
 > debugger. With `FLASK_ENV=production` the app refuses to start unless
 > `SECRET_KEY` is set to a real value (not empty, not a placeholder). The
 > Docker image sets `FLASK_ENV=production` and serves through gunicorn instead
 > of the Flask development server.
-=======
-<<<<<<< Updated upstream
-> debugger. The Docker image sets it to `production` and serves through
-> gunicorn instead of the Flask development server.
-=======
-> debugger. With `FLASK_ENV=production` the app refuses to start unless
-> `SECRET_KEY` is set to a non-placeholder value of at least 32 bytes. The
-> Docker image sets `FLASK_ENV=production` and serves through gunicorn instead
-> of the Flask development server.
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/v1/summary` | `{total_events, total_threats, critical_threats, unique_ips}` |
-<<<<<<< Updated upstream
 | POST | `/api/v1/upload` | multipart `file` (`.log`/`.txt`) → parse → detect → store |
-<<<<<<< Updated upstream
-| GET | `/api/v1/threats?ip=&severity=` | stored alerts (`severity=CRITICAL\|HIGH\|MED\|MEDIUM\|LOW`), each with `badge`, `title`, `risk_score`, `risk_factors`, `attempts` |
-=======
-| GET | `/api/v1/threats?ip=&severity=` | stored alerts (`severity=CRITICAL\|HIGH\|MED\|MEDIUM\|LOW`), each with `badge`, `title`, `risk_score`, `attempts` |
-=======
-| POST | `/api/v1/upload` | Admin only; multipart `file` (`.log`/`.txt`) → parse → detect → store; requires CSRF |
-| GET | `/api/v1/threats?ip=&severity=` | stored alerts (`severity=CRITICAL\|HIGH\|MED\|MEDIUM\|LOW`), each with `badge`, `title`, `risk_score`, `risk_factors`, `attempts` |
->>>>>>> Stashed changes
->>>>>>> Stashed changes
+| GET | `/api/v1/threats?ip=&severity=&status=` | stored alerts (`severity=CRITICAL\|HIGH\|MED\|MEDIUM\|LOW`, `status=OPEN\|INVESTIGATING\|RESOLVED\|FALSE_POSITIVE`), each with `badge`, `title`, `risk_score`, `risk_factors`, `attempts`, `status`, `notes` |
+| PATCH | `/api/v1/threats/<threat_id>` | update analyst triage `status` and/or `notes` for one threat |
 | GET | `/api/v1/export/report?format=` | `html` or `json`, served as a download from `reports/` |
 | GET | `/api/v1/events?limit=&ip=` | recent parsed events (live table) |
 | GET | `/api/v1/copilot/<threat_id>` | explain + review-only UFW playbook for one threat |
+| GET | `/api/v1/copilot/blocklist?severity=&format=` | deduplicated review-only UFW blocklist (`json` or `ufw`) for active threats |
+| GET | `/api/v1/hosts/<ip>` | aggregated threats, triage breakdown, and commands for one IP |
 | GET | `/api/v1/stats` | severity distribution, top risk IPs, upload history |
 | GET | `/api/v1/health` | service/DB status |
-| GET | `/api/v1/auth/csrf` | create/refresh a CSRF token and browser session |
-| POST | `/api/v1/auth/login` | public login; requires CSRF and establishes the session cookie |
-| GET | `/api/v1/auth/session` | current authentication status |
-| POST | `/api/v1/auth/logout` | authenticated analyst/admin; requires CSRF |
 
-<<<<<<< Updated upstream
 ```bash
 curl http://localhost:5000/api/v1/summary
 curl -F "file=@samples/demo.log" http://localhost:5000/api/v1/upload
@@ -256,22 +191,8 @@ curl "http://localhost:5000/api/v1/export/report?format=html" -o report.html
 
 CORS is open (`Access-Control-Allow-Origin: *`) so a separate frontend can call
 the API directly. Uploads are capped by `MAX_UPLOAD_MB` (default 16 MB) and
-<<<<<<< Updated upstream
 validated for the `.log`/`.txt` extension. Errors are returned as JSON for
 400, 404, 405, 413 and 500.
-=======
-validated for the `.log`/`.txt` extension.
-=======
-All analysis and report endpoints require an analyst or admin session;
-uploads are admin-only. Obtain a CSRF token from `/api/v1/auth/csrf`, send it
-as `X-CSRF-Token` when logging in, and retain the returned HttpOnly cookie.
-Include the current CSRF token on logout and upload requests. The browser
-dashboard handles this flow through `login.html`. CORS credentials are
-permitted only for explicitly configured `CORS_ALLOWED_ORIGINS`; wildcard
-origins are rejected. Uploads remain capped by `MAX_UPLOAD_MB` (default 16 MB)
-and accept only `.log`/`.txt` extensions.
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 
 ## 4b. Launchers, container and demo data
 
@@ -324,7 +245,6 @@ never appends duplicate rows.
 ## 4c. Live streaming, explainable scoring & deception
 
 **Socket.IO (`threat_alert`)** — every new alert (upload, decoy hit, SSH
-<<<<<<< Updated upstream
 trap) is streamed instantly:
 
 ```python
@@ -333,12 +253,6 @@ client = socketio.SimpleClient()
 client.connect("http://127.0.0.1:5000")
 event, payload = client.receive()   # ('threat_alert', {...})
 ```
-=======
-trap) is streamed to connected, authenticated sessions. The browser dashboard
-uses the same session cookie; unauthenticated connections are rejected.
-External clients must retain a valid session cookie and connect from an
-allowlisted origin.
->>>>>>> Stashed changes
 
 Each payload carries the threat plus `score`, `decayed_score`,
 `score_factors` and a `copilot` summary (explanation + UFW commands).
@@ -489,20 +403,10 @@ are collapsed into a single failure before counting.
 
 ## 8. Tests
 
-<<<<<<< Updated upstream
 **293 tests in 16 files, all passing; coverage 93%** (1,550 statements, 116
 missed; Windows, Python 3.13.5, 30 November 2026). The suite takes about 3
 seconds on Linux and 10 to 14 seconds on Windows.
 
-=======
-<<<<<<< Updated upstream
-=======
-The test suite includes unit, API, authentication, deployment-security and
-integration tests. Use the commands below to generate the current test count
-and coverage for your checkout.
-
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 ```bash
 cd backend
 python -m pytest            # full backend suite
@@ -538,20 +442,9 @@ The lowest-covered module is `app.py` (81%).
 ## 9. Configuration (`.env`)
 
 `cp .env.example .env`, then edit. `.env` is gitignored because it can hold a
-<<<<<<< Updated upstream
 real `SECRET_KEY`; `.env.example` is the tracked template. Every setting has a
 built-in default except `SECRET_KEY`, which must be a real value when
 `FLASK_ENV=production`.
-=======
-<<<<<<< Updated upstream
-real `SECRET_KEY`; `.env.example` is the tracked template. Every value below is
-also the built-in default, so the app runs with no `.env` at all.
-=======
-real `SECRET_KEY`; `.env.example` is the tracked template. Production requires
-a random `SECRET_KEY` of at least 32 bytes and Redis-backed rate limiting.
-The memory rate-limit store is for local development and tests only.
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 
 ```
 DB_PATH=instance/logs.db     # SQLite location (relative to backend/)
@@ -562,50 +455,18 @@ RISK_DECAY_LAMBDA=           # risk decay per hour (empty = built-in default, 0 
 HONEYPOT_IPS=                # honeypot destination IPs; sources hitting them get +20 risk
 HOST=127.0.0.1  PORT=5000    # API bind address
 FLASK_ENV=development        # development = reloader + Werkzeug debugger
-<<<<<<< Updated upstream
 SECRET_KEY=change-me         # Flask secret; production refuses a missing/placeholder key
-=======
-<<<<<<< Updated upstream
-SECRET_KEY=...               # Flask secret
-RISK_DECAY_LAMBDA=0.05       # scoring time-decay rate per hour
->>>>>>> Stashed changes
 SOCKETIO_ALLOWED_ORIGINS=*   # Socket.IO CORS origin(s)
-=======
-SECRET_KEY=change-me         # Flask secret; production refuses a missing/placeholder key
-CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:5000,http://127.0.0.1:5000
-RATELIMIT_STORAGE_URI=memory://  # production: redis://redis:6379/0
-LOGIN_RATE_LIMIT=10 per minute
-LOGIN_ACCOUNT_RATE_LIMIT=10 per minute
->>>>>>> Stashed changes
 SSH_DECOY_ENABLED=0          # 1 = start the SSH decoy listener
 SSH_DECOY_PORT=2222          # decoy listen port
 SSH_DECOY_HOST=0.0.0.0       # decoy bind address
 ```
 
-<<<<<<< Updated upstream
-=======
-<<<<<<< Updated upstream
-=======
-Accounts are never seeded with default credentials. From `backend/`, create
-the initial admin with `python -m src.provision_user --role admin`; the
-interactive command prompts for credentials without echoing the password.
-Additional analyst accounts use the same command with `--role analyst`.
-Browser sessions are server-side, HttpOnly and SameSite=Lax, idle-expiring
-after 30 minutes and absolutely expiring after 8 hours. Production cookies
-are Secure, so production traffic must use HTTPS. The default Nginx
-configuration is plain HTTP for local use; configure TLS and HSTS at the
-trusted public edge.
-
->>>>>>> Stashed changes
 **`RISK_DECAY_LAMBDA` default:** when empty, `threat_detector.py` uses a
 24-hour half-life (`ln(2)/24` ≈ 0.029 per hour) and `scoring.py` uses 0.05 per
 hour. Setting one value makes both use it. See the known limitation in
 section 4c.
 
-<<<<<<< Updated upstream
-=======
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 ## 10. Notes for team members
 
 * Backend only — no frontend/design files belong here.

@@ -27,31 +27,13 @@ from datetime import datetime, timedelta
 from urllib.parse import unquote
 
 try:  # package import
-    from .alert_types import title_for
     from .auth_analyzer import FAILURE_ACTIONS, SENSITIVE_ACCOUNTS, failure_events
-<<<<<<< Updated upstream
     from .alert_manager import title_for
     from .log_parser import event_destination, event_time
-=======
-<<<<<<< Updated upstream
-    from .log_parser import event_time
-=======
-    from .log_parser import event_destination, event_time
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 except ImportError:  # script import (``python src/main.py``)
-    from alert_types import title_for
     from auth_analyzer import FAILURE_ACTIONS, SENSITIVE_ACCOUNTS, failure_events
-<<<<<<< Updated upstream
     from alert_manager import title_for
     from log_parser import event_destination, event_time
-=======
-<<<<<<< Updated upstream
-    from log_parser import event_time
-=======
-    from log_parser import event_destination, event_time
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 
 BRUTE_FORCE_WINDOW_SECONDS = 60
 DEFAULT_THRESHOLD = 5
@@ -205,18 +187,8 @@ def _detect_brute_force(timeline, threshold: int) -> list[dict]:
                 start += 1
             count = end - start + 1
             if count > threshold and start > last_alerted:
-<<<<<<< Updated upstream
-                segment = items[start:end + 1]
-=======
                 segment = items[start : end + 1]
-<<<<<<< Updated upstream
->>>>>>> Stashed changes
-                users = Counter(
-                    (event.get("user") or "?") for _, event in segment
-                )
-=======
                 users = Counter((event.get("user") or "?") for _, event in segment)
->>>>>>> Stashed changes
                 top_users = ", ".join(name for name, _ in users.most_common(3))
                 severity = (
                     "CRITICAL" if count >= max(threshold * 3, threshold + 5) else "HIGH"
@@ -376,15 +348,7 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> list[dic
         for end in range(len(items)):
             while items[end][0] - items[start][0] > window:
                 start += 1
-<<<<<<< Updated upstream
-            distinct = len({event.get("path") for _, event in items[start:end + 1]})
-=======
-<<<<<<< Updated upstream
-            distinct = len({event.get("path") for _m, event in items[start : end + 1]})
-=======
             distinct = len({event.get("path") for _, event in items[start : end + 1]})
->>>>>>> Stashed changes
->>>>>>> Stashed changes
             if distinct > web_threshold and start > last_alerted:
                 severity = "HIGH" if distinct > web_threshold * 3 else "MEDIUM"
                 threats.append(
@@ -408,15 +372,7 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> list[dic
             while items[end][0] - items[start][0] > window:
                 start += 1
             distinct = len(
-<<<<<<< Updated upstream
-                {event.get("dst_port") for _, event in items[start:end + 1]}
-=======
-<<<<<<< Updated upstream
-                {event.get("dst_port") for _m, event in items[start : end + 1]}
-=======
                 {event.get("dst_port") for _, event in items[start : end + 1]}
->>>>>>> Stashed changes
->>>>>>> Stashed changes
             )
             if distinct > port_threshold and start > last_alerted:
                 threats.append(
@@ -438,28 +394,6 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> list[dic
 # --------------------------------------------------------------------------- #
 # Rule 5: IP reputation scoring (0 - 100, explainable, time-decayed)
 # --------------------------------------------------------------------------- #
-<<<<<<< Updated upstream
-def validate_decay_lambda(decay_lambda) -> float:
-    """Return ``decay_lambda`` as a float; negative, NaN, infinite or non-numeric raise."""
-    try:
-        value = float(decay_lambda)
-    except (TypeError, ValueError):
-        raise ValueError(f"decay lambda must be a number, got {decay_lambda!r}")
-    if not math.isfinite(value) or value < 0:
-        raise ValueError(f"decay lambda must be a finite number >= 0, got {decay_lambda!r}")
-    return value
-
-=======
-<<<<<<< Updated upstream
-def compute_ip_risk_scores(events: Iterable[Dict], threats: Iterable[Dict]) -> Dict[str, int]:
-    """Dynamic per-IP risk score: cumulative flag severity + attempt frequency.
-
-    * each distinct rule type fired for an IP adds its weight (repeats of the
-      same rule do not stack),
-    * failed logins add up to +25,
-    * requests carrying exploit patterns add up to +15,
-    * the final score is clamped to 0-100.
-=======
 def validate_decay_lambda(decay_lambda) -> float:
     """Return ``decay_lambda`` as a float; negative, NaN, infinite or non-numeric raise."""
     try:
@@ -474,8 +408,6 @@ def validate_decay_lambda(decay_lambda) -> float:
         )
     return value
 
->>>>>>> Stashed changes
-
 def parse_honeypot_ips(value) -> frozenset:
     """Parse ``HONEYPOT_IPS`` (comma separated string or iterable) into a set."""
     if not value:
@@ -486,19 +418,11 @@ def parse_honeypot_ips(value) -> frozenset:
 
 
 def explain_ip_risk_scores(
-<<<<<<< Updated upstream
-    events: Iterable[Dict],
-    threats: Iterable[Dict],
-    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
-    honeypot_ips=None,
-) -> Dict[str, Dict]:
-=======
     events: Iterable[dict],
     threats: Iterable[dict],
     decay_lambda: float = DEFAULT_DECAY_LAMBDA,
     honeypot_ips=None,
 ) -> dict[str, dict]:
->>>>>>> Stashed changes
     """Per-IP 0-100 risk score with the factors that produced it.
 
     ``base = min(100, frequency_points + severity_points + honeypot_bonus)``
@@ -519,30 +443,16 @@ def explain_ip_risk_scores(
     "severity_points", "honeypot_bonus", "decay_factor",
     "hours_since_last_event", "last_event", "factors": [...]}}`` where every
     factor is ``{"factor", "points", "detail"}``. IPs scoring 0 are omitted.
-<<<<<<< Updated upstream
-=======
->>>>>>> Stashed changes
->>>>>>> Stashed changes
     """
     decay_lambda = validate_decay_lambda(decay_lambda)
     honeypots = parse_honeypot_ips(honeypot_ips)
     events = list(events)
     threats = list(threats)
 
-<<<<<<< Updated upstream
-    rules: Dict[str, Dict[str, int]] = defaultdict(dict)
-    last_seen: Dict[str, datetime] = {}
-    honeypot_hits: Dict[str, set] = defaultdict(set)
-    newest: Optional[datetime] = None
-=======
-<<<<<<< Updated upstream
-    weighted: Dict[Tuple[str, str], int] = {}
-=======
     rules: dict[str, dict[str, int]] = defaultdict(dict)
     last_seen: dict[str, datetime] = {}
     honeypot_hits: dict[str, set] = defaultdict(set)
     newest: datetime | None = None
->>>>>>> Stashed changes
 
     def observe(ip, moment) -> None:
         nonlocal newest
@@ -553,10 +463,6 @@ def explain_ip_risk_scores(
         if newest is None or moment > newest:
             newest = moment
 
-<<<<<<< Updated upstream
-=======
->>>>>>> Stashed changes
->>>>>>> Stashed changes
     for threat in threats:
         ip = threat.get("ip")
         if not ip:
@@ -583,26 +489,10 @@ def explain_ip_risk_scores(
         if matched_exploit(event)[0] is not None and event.get("ip"):
             exploits[event["ip"]] += 1
 
-<<<<<<< Updated upstream
-    results: Dict[str, Dict] = {}
-    candidates = set(rules) | set(failures) | set(exploits) | set(honeypot_hits)
-    for ip in sorted(candidates):
-        factors: List[Dict] = []
-=======
-<<<<<<< Updated upstream
-    scores: Dict[str, int] = {}
-    for ip in set(base) | set(failures) | set(exploits):
-        score = base[ip] + min(25, failures[ip] * 2) + min(15, exploits[ip])
-        score = max(0, min(100, score))
-        if score > 0:
-            scores[ip] = score
-    return scores
-=======
     results: dict[str, dict] = {}
     candidates = set(rules) | set(failures) | set(exploits) | set(honeypot_hits)
     for ip in sorted(candidates):
         factors: list[dict] = []
->>>>>>> Stashed changes
         severity_points = 0
         for kind, weight in sorted(
             rules[ip].items(), key=lambda pair: (-pair[1], str(pair[0]))
@@ -694,16 +584,6 @@ def explain_ip_risk_scores(
 
 
 def compute_ip_risk_scores(
-<<<<<<< Updated upstream
-    events: Iterable[Dict],
-    threats: Iterable[Dict],
-    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
-    honeypot_ips=None,
-) -> Dict[str, int]:
-    """Dynamic per-IP risk score ``{ip: 0-100}``; see :func:`explain_ip_risk_scores`."""
-    explained = explain_ip_risk_scores(events, threats, decay_lambda, honeypot_ips)
-    return {ip: entry["score"] for ip, entry in explained.items()}
-=======
     events: Iterable[dict],
     threats: Iterable[dict],
     decay_lambda: float = DEFAULT_DECAY_LAMBDA,
@@ -712,8 +592,6 @@ def compute_ip_risk_scores(
     """Dynamic per-IP risk score ``{ip: 0-100}``; see :func:`explain_ip_risk_scores`."""
     explained = explain_ip_risk_scores(events, threats, decay_lambda, honeypot_ips)
     return {ip: entry["score"] for ip, entry in explained.items()}
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 
 
 # --------------------------------------------------------------------------- #
@@ -725,18 +603,9 @@ def detect_threats(
     spike_threshold: int = DEFAULT_SPIKE_THRESHOLD,
     web_scan_threshold: int = DEFAULT_WEB_SCAN_THRESHOLD,
     port_scan_threshold: int = DEFAULT_PORT_SCAN_THRESHOLD,
-<<<<<<< Updated upstream
-    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
-    honeypot_ips=None,
-=======
-<<<<<<< Updated upstream
->>>>>>> Stashed changes
-) -> List[Dict]:
-=======
     decay_lambda: float = DEFAULT_DECAY_LAMBDA,
     honeypot_ips=None,
 ) -> list[dict]:
->>>>>>> Stashed changes
     """Run every heuristic rule over ``events``.
 
     Returns threat records shaped like::

@@ -25,17 +25,6 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
-<<<<<<< Updated upstream
-    "parse_log_line",
-    "parse_lines",
-    "parse_text",
-    "parse_file",
-    "parse_timestamp",
-    "event_time",
-<<<<<<< Updated upstream
-    "event_destination",
-=======
-=======
     "event_destination",
     "event_time",
     "parse_file",
@@ -43,8 +32,6 @@ __all__ = [
     "parse_log_line",
     "parse_text",
     "parse_timestamp",
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 ]
 
 # --------------------------------------------------------------------------- #
@@ -189,13 +176,7 @@ def event_time(event: dict[str, Any]) -> datetime | None:
     return parse_timestamp(event.get("timestamp"))
 
 
-<<<<<<< Updated upstream
-def event_destination(event: Dict) -> Optional[str]:
-=======
-<<<<<<< Updated upstream
-=======
 def event_destination(event: dict[str, Any]) -> str | None:
->>>>>>> Stashed changes
     """Destination IP (``DST=``) of a firewall record, or ``None``."""
     if not isinstance(event, dict) or event.get("action") != "firewall_block":
         return None
@@ -203,10 +184,6 @@ def event_destination(event: dict[str, Any]) -> str | None:
     return match.group("ip") if match else None
 
 
-<<<<<<< Updated upstream
-=======
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 # --------------------------------------------------------------------------- #
 # Event builders
 # --------------------------------------------------------------------------- #

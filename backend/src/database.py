@@ -10,10 +10,14 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, List, Optional
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
+
+VALID_THREAT_STATUSES = ("OPEN", "INVESTIGATING", "RESOLVED", "FALSE_POSITIVE")
+DEFAULT_THREAT_STATUS = "OPEN"
 
 LOG_COLUMNS = ("timestamp", "ip", "user", "action", "log_type", "raw_line")
 LOG_INSERT_SQL = (
@@ -30,11 +34,13 @@ THREAT_COLUMNS = (
     "risk_score",
     "attempts",
     "risk_factors",
+    "status",
+    "notes",
 )
 THREAT_INSERT_SQL = (
     "INSERT INTO threats "
-    "(type, ip, severity, details, path, timestamp, risk_score, attempts, risk_factors) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "(type, ip, severity, details, path, timestamp, risk_score, attempts, "
+    "risk_factors, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 #: Newest threats kept on disk; older rows are pruned so endless decoy
@@ -61,7 +67,10 @@ CREATE TABLE IF NOT EXISTS threats (
     timestamp  TEXT,
     risk_score INTEGER DEFAULT 0,
     attempts   INTEGER DEFAULT 1,
-    risk_factors TEXT
+    risk_factors TEXT,
+    status     TEXT DEFAULT 'OPEN',
+    notes      TEXT DEFAULT '',
+    updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS summary (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -162,6 +171,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
     if existing and "path" not in existing:
         conn.execute("ALTER TABLE threats ADD COLUMN path TEXT")
+    if existing and "status" not in existing:
+        conn.execute("ALTER TABLE threats ADD COLUMN status TEXT DEFAULT 'OPEN'")
+    if existing and "notes" not in existing:
+        conn.execute("ALTER TABLE threats ADD COLUMN notes TEXT DEFAULT ''")
+    if existing and "updated_at" not in existing:
+        conn.execute("ALTER TABLE threats ADD COLUMN updated_at TEXT")
 
 
 def init_db(db_path=None) -> str:
@@ -219,6 +234,9 @@ def insert_threats(threats: Iterable[dict], db_path=None, conn=None) -> int:
             )
         except (TypeError, ValueError):
             attempts = 1
+        raw_status = str(threat.get("status") or DEFAULT_THREAT_STATUS).strip().upper()
+        status = raw_status if raw_status in VALID_THREAT_STATUSES else DEFAULT_THREAT_STATUS
+        notes = str(threat.get("notes") or "")
         rows.append(
             (
                 threat.get("type"),
@@ -230,6 +248,8 @@ def insert_threats(threats: Iterable[dict], db_path=None, conn=None) -> int:
                 int(threat.get("risk_score") or 0),
                 attempts,
                 json.dumps(threat.get("risk_factors") or []),
+                status,
+                notes,
             )
         )
     return _write(THREAT_INSERT_SQL, rows, db_path, conn)
@@ -308,6 +328,7 @@ def get_threats(
     limit: int | None = None,
     db_path=None,
     conn=None,
+    status: Optional[str] = None,
 ) -> list[dict]:
     """Return stored threats filtered by IP and severity, in priority order."""
     clauses: list[str] = []
@@ -320,6 +341,9 @@ def get_threats(
         # see alert_manager.normalize_severity used by the API layer.
         clauses.append("upper(severity) = ?")
         params.append(severity.strip().upper())
+    if status:
+        clauses.append("COALESCE(NULLIF(upper(status), ''), 'OPEN') = ?")
+        params.append(status.strip().upper())
 
     sql = "SELECT * FROM threats"
     if clauses:
@@ -388,6 +412,47 @@ def get_threat(threat_id, db_path=None, conn=None) -> dict | None:
             "SELECT * FROM threats WHERE id = ?", (int(threat_id),)
         ).fetchone()
         return dict(row) if row else None
+    finally:
+        if own:
+            connection.close()
+
+
+def update_threat_triage(
+    threat_id,
+    status: Optional[str] = None,
+    notes: Optional[str] = None,
+    db_path=None,
+    conn=None,
+) -> Optional[Dict]:
+    """Update triage ``status`` and/or analyst ``notes`` for one threat."""
+    updates: List[str] = []
+    params: List = []
+    if status is not None:
+        updates.append("status = ?")
+        params.append(status.strip().upper())
+    if notes is not None:
+        updates.append("notes = ?")
+        params.append(notes)
+    if not updates:
+        return get_threat(threat_id, db_path=db_path, conn=conn)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    updates.append("updated_at = ?")
+    params.append(stamp)
+    params.append(int(threat_id))
+
+    own = conn is None
+    connection = conn or get_connection(db_path)
+    try:
+        cur = connection.execute(
+            f"UPDATE threats SET {', '.join(updates)} WHERE id = ?",
+            params,
+        )
+        if own:
+            connection.commit()
+        if cur.rowcount == 0:
+            return None
+        return get_threat(threat_id, db_path=db_path, conn=connection)
     finally:
         if own:
             connection.close()

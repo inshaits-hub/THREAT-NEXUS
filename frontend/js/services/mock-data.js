@@ -57,6 +57,8 @@
       title: "Successful Brute-Force Login",
       details: "Successful SSH login for 'root' from 203.0.113.45 within 60s of 37 failed attempts",
       timestamp: "2026-09-27 02:14:51",
+      status: "OPEN",
+      notes: "",
       risk_score: 97,
       risk_factors: [
         { factor: "rule:SSH_BRUTE_FORCE_SUCCESS", points: 45, detail: "Successful Brute-Force Login detected (SSH_BRUTE_FORCE_SUCCESS)" },
@@ -109,6 +111,8 @@
       title: "Directory Traversal Attempt",
       details: "Directory Traversal attempt (matched '../') in GET /../../etc/passwd [status 403]",
       timestamp: "2026-09-27 01:46:12",
+      status: "INVESTIGATING",
+      notes: "Checking WAF rules on /download endpoint.",
       risk_score: 26,
       risk_factors: [
         { factor: "rule:DIRECTORY_TRAVERSAL", points: 25, detail: "Directory Traversal Attempt detected (DIRECTORY_TRAVERSAL)" },
@@ -187,6 +191,8 @@
       title: "Off-Hour Administrative Activity",
       details: "Off-hour successful login for sensitive account 'root' at 03:15 from 192.168.1.105",
       timestamp: "2026-09-27 03:15:00",
+      status: "RESOLVED",
+      notes: "Confirmed scheduled maintenance window.",
       risk_score: 10,
       risk_factors: [
         { factor: "rule:OFF_HOUR_ADMIN", points: 10, detail: "Off-Hour Administrative Activity detected (OFF_HOUR_ADMIN)" }

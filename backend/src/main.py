@@ -35,11 +35,6 @@ except ImportError:  # script import (``python src/main.py``)
 
 RULE_WIDTH = 76
 
-<<<<<<< Updated upstream
-=======
-<<<<<<< Updated upstream
-=======
-
 @dataclass(frozen=True, slots=True)
 class AnalysisResult:
     """Data produced by one CLI analysis run."""
@@ -50,8 +45,6 @@ class AnalysisResult:
     summary: dict[str, Any]
     auth_stats: dict[str, Any]
 
->>>>>>> Stashed changes
-
 def decay_lambda_arg(value: str) -> float:
     """argparse ``type=`` adapter around ``threat_detector.validate_decay_lambda``."""
     try:
@@ -60,10 +53,6 @@ def decay_lambda_arg(value: str) -> float:
         raise argparse.ArgumentTypeError(str(exc))
 
 
-<<<<<<< Updated upstream
-=======
->>>>>>> Stashed changes
->>>>>>> Stashed changes
 # --------------------------------------------------------------------------- #
 # Terminal colors
 #
@@ -320,26 +309,16 @@ def _load_log_files(
     return loaded, events, failures
 
 
-<<<<<<< Updated upstream
-=======
-<<<<<<< Updated upstream
-    threats = threat_detector.detect_threats(events, threshold=args.threshold)
-=======
 def _analyze_logs(
     files: list[str], events: list[dict[str, Any]], args: argparse.Namespace
 ) -> AnalysisResult:
     """Run detection, scoring, reporting summary, and auth analysis."""
->>>>>>> Stashed changes
     threats = threat_detector.detect_threats(
         events,
         threshold=args.threshold,
         decay_lambda=args.decay_lambda,
         honeypot_ips=args.honeypot_ips,
     )
-<<<<<<< Updated upstream
-=======
->>>>>>> Stashed changes
->>>>>>> Stashed changes
     alerts = alert_manager.process_alerts(threats)
     summary = report_generator.build_summary(events, alerts)
     auth_stats = auth_analyzer.analyze_authentication(events)
