@@ -1,12 +1,10 @@
 # THREAT-NEXUS
 
-A log-analysis and threat-detection platform. THREAT-NEXUS ingests raw server logs, detects suspicious behaviour with rule-based heuristics, scores and prioritises the results, stores them in SQLite, and presents them through a REST API, a command-line interface and a browser dashboard.
+A log-analysis and threat-detection platform that ingests server logs, detects suspicious behaviour using rule-based heuristics, scores and prioritises threats, and stores analysis results in SQLite. Results are accessible through a REST API, command-line interface, and browser dashboard.
 
-Group 03 · Software Construction and Development
+**Group 03 · Software Construction and Development**
 
 [![CI/CD](https://github.com/inshaits-hub/THREAT-NEXUS/actions/workflows/pipeline.yml/badge.svg)](https://github.com/inshaits-hub/THREAT-NEXUS/actions/workflows/pipeline.yml)
-
-Live dashboard: <https://inshaits-hub.github.io/THREAT-NEXUS/>
 
 ---
 
@@ -17,701 +15,658 @@ Live dashboard: <https://inshaits-hub.github.io/THREAT-NEXUS/>
 3. [Project Structure](#project-structure)
 4. [Getting Started](#getting-started)
 5. [Configuration](#configuration)
-6. [REST API](#rest-api)
-7. [Command-Line Interface](#command-line-interface)
-8. [Dashboard](#dashboard)
-9. [Detection Rules and Scoring](#detection-rules-and-scoring)
-10. [Deception (Honeypot and SSH Decoy)](#deception-honeypot-and-ssh-decoy)
-11. [Testing](#testing)
-12. [CI/CD Pipeline](#cicd-pipeline)
-13. [Team Workflow](#team-workflow)
-14. [Coding Standards](#coding-standards)
-15. [Known Limitations](#known-limitations)
-16. [Team](#team)
+6. [Authentication and Access Control](#authentication-and-access-control)
+7. [Backup and Restore](#backup-and-restore)
+8. [REST API](#rest-api)
+9. [Command-Line Interface](#command-line-interface)
+10. [Dashboard](#dashboard)
+11. [Detection Rules and Scoring](#detection-rules-and-scoring)
+12. [Deception](#deception)
+13. [Testing](#testing)
+14. [CI/CD Pipeline](#cicd-pipeline)
+15. [Team Workflow](#team-workflow)
+16. [Coding Standards](#coding-standards)
+17. [Known Limitations](#known-limitations)
+18. [Team](#team)
 
 ---
 
 ## Features
 
-- **Log parsing** of Linux auth logs, web access logs and syslog/firewall lines into normalised events. Unrecognised lines are skipped safely.
-- **Rule-based detection**: SSH brute force, SQL injection, XSS, directory traversal, request-rate anomalies, off-hours administrative activity, and path/port scans.
-- **Explainable risk scoring** from 0 to 100, with time decay and a list of the factors behind each score.
-- **Alert management**: severity normalisation (LOW, MEDIUM, HIGH, CRITICAL), duplicate merging and dashboard-ready payloads.
-- **Security Copilot**: a rule and template engine that explains a threat and proposes remediation steps for human review. It never executes commands. It is a backend capability (`GET /api/v1/copilot/<threat_id>`); the dashboard has no Copilot page.
-- **Real-time alerts** pushed to the dashboard through Socket.IO (`threat_alert` event).
-- **Deception**: HTTP decoy routes and an optional SSH decoy listener that record attacker interaction as threat events.
-- **Reports**: downloadable HTML and JSON reports.
-- **Three interfaces** over the same analysis code: REST API, CLI and browser dashboard.
-- **Docker Compose deployment** with gunicorn and Nginx.
+- **Log parsing:** Parses Linux authentication logs, web access logs, and syslog/firewall entries into normalized events.
+- **Rule-based threat detection:** Identifies SSH brute-force attempts, SQL injection, XSS, directory traversal, request-rate anomalies, off-hours administrative activity, and path/port scans.
+- **Explainable risk scoring:** Calculates risk scores from 0 to 100 and provides the factors contributing to each score.
+- **Alert management:** Normalizes alert severity, merges duplicate alerts, and produces dashboard-ready alert data.
+- **Security Copilot:** Uses rules and templates to explain threats and suggest remediation steps for human review. It does not execute commands.
+- **Authentication and authorization:** Supports analyst and administrator roles, protected routes, secure sessions, and CSRF protection.
+- **Real-time alerts:** Uses Socket.IO to deliver threat alerts to connected dashboards through the `threat_alert` event.
+- **HTTP honeypot:** Provides decoy routes that record suspicious interactions.
+- **SSH decoy:** An optional SSH listener that records incoming interactions.
+- **Reports:** Generates downloadable HTML and JSON reports.
+- **Multiple interfaces:** Provides a REST API, CLI, and browser-based dashboard using shared analysis modules.
+- **Containerized deployment:** Supports Docker Compose with Gunicorn and Nginx.
+- **Database backups:** Supports scheduled SQLite backups, backup verification, and restoration.
+
+---
 
 ## Architecture
 
-The backend follows a layered design. Each layer has one responsibility and only talks to the layer next to it.
+THREAT-NEXUS follows a modular, layered architecture that separates presentation, application orchestration, threat analysis, persistence, and deception.
 
-| Layer | Modules | Responsibility |
-| --- | --- | --- |
-| Presentation | `frontend/` (HTML, CSS, JavaScript) and `src/main.py` (CLI) | Show results and collect uploads and commands. |
-| API and orchestration | `src/app.py` | Flask application factory, REST endpoints, Socket.IO events, error handlers. Contains no detection logic. |
-| Analysis (pure Python) | `log_parser.py`, `auth_analyzer.py`, `threat_detector.py`, `alert_manager.py`, `scoring.py`, `copilot.py`, `report_generator.py` | Parse, detect, score, prioritise, explain and report. No network or database work, so they are easy to test. |
-| Data access | `src/database.py` | Connections, schema, migrations and parameterized queries. |
-| Storage | SQLite file (`DB_PATH`) | Persistent storage of logs, threats and summaries. |
-| Deception | `honeypot.py`, `ssh_decoy.py` | Decoy HTTP routes and an optional SSH decoy listener. |
+| Layer | Components | Responsibility |
+|---|---|---|
+| Presentation | `frontend/`, `src/main.py` | Dashboard, user interaction, and command-line interface |
+| API and orchestration | `src/app.py` | Flask application, API routes, authentication integration, Socket.IO, and request handling |
+| Analysis | `log_parser.py`, `auth_analyzer.py`, `threat_detector.py`, `alert_manager.py`, `scoring.py`, `copilot.py`, `report_generator.py` | Parsing, threat detection, scoring, alert processing, explanations, and reports |
+| Data access | `src/database.py` | SQLite connections, schema initialization, migrations, queries, and persistence |
+| Storage | SQLite | Stores logs, threats, summaries, and application data |
+| Deception | `src/honeypot.py`, `src/ssh_decoy.py` | HTTP decoy endpoints and optional SSH decoy listener |
 
-The CLI reuses the same analysis modules as the API, so both entry points give the same results and the CLI needs no running server.
+The API and CLI share the same core analysis modules, helping maintain consistent analysis behaviour across interfaces.
 
-### Upload flow
+### Log Upload and Analysis Flow
 
-1. The dashboard sends the file to `POST /api/v1/upload`.
-2. The route validates the request (missing file, empty name, extension other than `.log`/`.txt`, size above `MAX_UPLOAD_MB`, empty file).
-3. The file is decoded as UTF-8 (invalid bytes replaced) and parsed into events.
-4. `threat_detector.detect_threats()` applies the detection rules.
-5. `alert_manager.process_alerts()` normalises severity, merges duplicates and builds alert payloads.
-6. `report_generator.build_summary()` builds the summary counters.
-7. Logs, threats and the summary are saved in **one database transaction**; any failure rolls it back.
-8. Each alert is pushed to connected dashboards as a `threat_alert` Socket.IO event.
-9. The API returns JSON with `status`, `filename`, `parsed_events`, `threats_detected`, `severity_counts`, `high_risk_accounts` and `riskiest_ip`.
+1. The dashboard submits a log file to `POST /api/v1/upload`.
+2. The API validates the uploaded file, including filename, extension, size, and content.
+3. The file is decoded and passed to the log parser.
+4. Parsed events are analyzed by the threat detection engine.
+5. The alert manager normalizes severity, merges duplicate alerts, and prepares alert payloads.
+6. The report generator calculates summary statistics.
+7. Logs, threats, and summary data are persisted in a database transaction.
+8. Threat alerts are emitted to connected dashboards through Socket.IO.
+9. The API returns a JSON response containing the analysis results and summary information.
 
-### Deployment
+### Deployment Architecture
 
-With Docker Compose, Flask runs behind gunicorn (one worker with several threads, because Socket.IO keeps connections in memory). Nginx serves the static dashboard and forwards `/api/` and Socket.IO traffic to the API, so the browser sees one origin and needs no CORS setup.
+In Docker Compose deployment, Gunicorn hosts the Flask backend, while Nginx serves the frontend and proxies API and Socket.IO traffic.
 
-### Data model
+The deployment is configured to use a single application worker with multiple threads to support the current in-memory Socket.IO configuration. Nginx handles WebSocket upgrades for Socket.IO connections.
 
-Three tables, created by `init_db()` (`_migrate()` adds columns that older databases lack). Tables are not linked by foreign keys.
-
-| Table | Fields |
-| --- | --- |
-| `logs` | `id`, `timestamp`, `ip`, `user`, `action`, `log_type` (auth/web/syslog), `raw_line` |
-| `threats` | `id`, `type` (NOT NULL), `ip`, `severity`, `details`, `path`, `timestamp`, `risk_score` (default 0), `attempts` (default 1), `risk_factors` (JSON list) |
-| `summary` | `id`, `total_events`, `total_threats`, `critical_threats`, `unique_ips`, `created_at` |
-
-Indexes: `idx_logs_ip`, `idx_logs_timestamp`, `idx_threats_ip`, `idx_threats_severity`. SQLite runs in WAL mode with a 30-second busy timeout, and only the newest 50,000 threats are kept.
+---
 
 ## Project Structure
 
-```
+```text
 THREAT-NEXUS/
-├── .github/workflows/pipeline.yml   # CI/CD pipeline
+├── .github/
+│   └── workflows/
+│       └── pipeline.yml
 ├── backend/
-│   ├── src/                         # app, CLI, analysis modules, database, deception
-│   ├── tests/                       # 293 pytest tests in 16 files
-│   ├── samples/demo.log             # demo log (auth + nginx + syslog)
-│   ├── scripts/build_demo_db.py     # pre-load a demo database
-│   ├── Dockerfile                   # gunicorn image, non-root, HEALTHCHECK
-│   ├── docker-compose.yml           # API-only compose (api + one-shot cli)
+│   ├── src/
+│   │   ├── app.py
+│   │   ├── main.py
+│   │   ├── log_parser.py
+│   │   ├── auth_analyzer.py
+│   │   ├── threat_detector.py
+│   │   ├── alert_manager.py
+│   │   ├── scoring.py
+│   │   ├── copilot.py
+│   │   ├── report_generator.py
+│   │   ├── database.py
+│   │   ├── honeypot.py
+│   │   └── ssh_decoy.py
+│   │
+│   ├── tests/
 │   ├── requirements.txt
-│   ├── .flake8                      # flake8 settings (100 characters)
-│   ├── .env.example
-│   └── README.md                    # backend details: modules, rules, schema
-├── frontend/                        # Static dashboard (HTML, CSS, JS)
-├── deploy/nginx.conf                # serves frontend/ and proxies /api/
-├── docker-compose.yml               # full stack: api + web (Nginx)
-├── .env.example                     # WEB_PORT, SECRET_KEY for the full stack
-├── index.html                       # landing page and API contract
+│   └── .env.example
+│
+├── frontend/
+├── deploy/
+├── samples/
+│   └── demo.log
+├── docker-compose.yml
 └── README.md
 ```
 
-> The tree is a summary of the main parts. Check the repository for the exact file list.
+This tree represents the main components. Refer to the repository for the complete file structure.
+
+---
 
 ## Getting Started
 
 ### Requirements
 
-- Python 3.11 or newer (CI runs on 3.11; tests also pass on 3.12 and 3.13)
+- Python 3.11 or newer
 - Git
-- Docker and Docker Compose (only for the container deployment)
+- Docker and Docker Compose (for containerized deployment)
 
-### Run locally
+### Local Installation
 
-<<<<<<< Updated upstream
+Clone the repository:
+
 ```bash
 git clone https://github.com/inshaits-hub/THREAT-NEXUS.git
 cd THREAT-NEXUS/backend
+```
 
+Create and activate a virtual environment:
+
+```bash
 python -m venv .venv
-# Windows:      .venv\Scripts\activate
-# macOS/Linux:  source .venv/bin/activate
+```
 
+**Windows:**
+
+```powershell
+.venv\Scripts\activate
+```
+
+**Linux/macOS:**
+
+```bash
+source .venv/bin/activate
+```
+
+Install dependencies:
+
+```bash
 pip install -r requirements.txt
-<<<<<<< Updated upstream
-cp .env.example .env        # then edit the values (at least SECRET_KEY)
-=======
+```
+
+Create your environment file:
+
+**Windows:**
+
+```powershell
+Copy-Item .env.example .env
+```
+
+**Linux/macOS:**
+
+```bash
 cp .env.example .env
-=======
-## Table of Contents
-
-1. [Features](#features)
-2. [Architecture](#architecture)
-3. [Project Structure](#project-structure)
-4. [Getting Started](#getting-started)
-5. [Configuration](#configuration)
-6. [REST API](#rest-api)
-7. [Command-Line Interface](#command-line-interface)
-8. [Dashboard](#dashboard)
-9. [Detection Rules and Scoring](#detection-rules-and-scoring)
-10. [Deception (Honeypot and SSH Decoy)](#deception-honeypot-and-ssh-decoy)
-11. [Testing](#testing)
-12. [CI/CD Pipeline](#cicd-pipeline)
-13. [Team Workflow](#team-workflow)
-14. [Coding Standards](#coding-standards)
-15. [Known Limitations](#known-limitations)
-16. [Team](#team)
-
----
-
-## Features
-
-- **Log parsing** of Linux auth logs, web access logs and syslog/firewall lines into normalised events. Unrecognised lines are skipped safely.
-- **Rule-based detection**: SSH brute force, SQL injection, XSS, directory traversal, request-rate anomalies, off-hours administrative activity, and path/port scans.
-- **Explainable risk scoring** from 0 to 100, with time decay and a list of the factors behind each score.
-- **Alert management**: severity normalisation (LOW, MEDIUM, HIGH, CRITICAL), duplicate merging and dashboard-ready payloads.
-- **Security Copilot**: a rule and template engine that explains a threat and proposes remediation steps for human review. It never executes commands.
-- **Account security**: SQLite-backed analyst/admin roles, HttpOnly server-side sessions, CSRF protection and interactive account provisioning.
-- **Real-time alerts** pushed to the dashboard through Socket.IO (`threat_alert` event).
-- **Deception**: HTTP decoy routes and an optional SSH decoy listener that record attacker interaction as threat events.
-- **Reports**: downloadable HTML and JSON reports.
-- **Three interfaces** over the same analysis code: REST API, CLI and browser dashboard.
-- **Docker Compose deployment** with gunicorn and Nginx.
-
-## Architecture
-
-The backend follows a layered design. Each layer has one responsibility and only talks to the layer next to it.
-
-| Layer | Modules | Responsibility |
-| --- | --- | --- |
-| Presentation | `frontend/` (HTML, CSS, JavaScript) and `src/main.py` (CLI) | Show results and collect uploads and commands. |
-| API and orchestration | `src/app.py` | Flask application factory, REST endpoints, Socket.IO events, error handlers. Contains no detection logic. |
-| Analysis (pure Python) | `log_parser.py`, `auth_analyzer.py`, `threat_detector.py`, `alert_manager.py`, `scoring.py`, `copilot.py`, `report_generator.py` | Parse, detect, score, prioritise, explain and report. No network or database work, so they are easy to test. |
-| Data access | `src/database.py` | Connections, schema, migrations and parameterized queries. |
-| Storage | SQLite file (`DB_PATH`) | Persistent storage of logs, threats and summaries. |
-| Deception | `honeypot.py`, `ssh_decoy.py` | Decoy HTTP routes and an optional SSH decoy listener. |
-
-The CLI reuses the same analysis modules as the API, so both entry points give the same results and the CLI needs no running server.
-
-### Upload flow
-
-1. The dashboard sends the file to `POST /api/v1/upload`.
-2. The route validates the request (missing file, empty name, extension other than `.log`/`.txt`, size above `MAX_UPLOAD_MB`, empty file).
-3. The file is decoded as UTF-8 (invalid bytes replaced) and parsed into events.
-4. `threat_detector.detect_threats()` applies the detection rules.
-5. `alert_manager.process_alerts()` normalises severity, merges duplicates and builds alert payloads.
-6. `report_generator.build_summary()` builds the summary counters.
-7. Logs, threats and the summary are saved in **one database transaction**; any failure rolls it back.
-8. Each alert is pushed to connected dashboards as a `threat_alert` Socket.IO event.
-9. The API returns JSON with `status`, `filename`, `parsed_events`, `threats_detected`, `severity_counts`, `high_risk_accounts` and `riskiest_ip`.
-
-### Deployment
-
-With Docker Compose, Flask runs behind gunicorn (one worker with several threads, because Socket.IO keeps connections in memory). Nginx serves the static dashboard and forwards `/api/` and Socket.IO traffic to the API, so the browser sees one origin and needs no CORS setup.
-
-### Data model
-
-Three tables, created by `init_db()` (`_migrate()` adds columns that older databases lack). Tables are not linked by foreign keys.
-
-| Table | Fields |
-| --- | --- |
-| `logs` | `id`, `timestamp`, `ip`, `user`, `action`, `log_type` (auth/web/syslog), `raw_line` |
-| `threats` | `id`, `type` (NOT NULL), `ip`, `severity`, `details`, `path`, `timestamp`, `risk_score` (default 0), `attempts` (default 1), `risk_factors` (JSON list) |
-| `summary` | `id`, `total_events`, `total_threats`, `critical_threats`, `unique_ips`, `created_at` |
-
-Indexes: `idx_logs_ip`, `idx_logs_timestamp`, `idx_threats_ip`, `idx_threats_severity`. SQLite runs in WAL mode with a 30-second busy timeout, and only the newest 50,000 threats are kept.
-
-## Project Structure
->>>>>>> Stashed changes
->>>>>>> Stashed changes
-
-python src/app.py           # API on http://127.0.0.1:5000
 ```
 
-Add `./run_web.sh --demo` (macOS/Linux) or `python scripts/build_demo_db.py --fresh` before starting the API to pre-load the demo data.
+Edit `.env` and configure the required settings, especially the secret key.
 
-Serve the `frontend/` folder over HTTP in a second terminal (the dashboard does not work from `file://`):
+### Start the Backend
+
+From the `backend/` directory:
 
 ```bash
-cd frontend
-python -m http.server 8123
-# open http://127.0.0.1:8123
+python src/app.py
 ```
 
-On `localhost` or `127.0.0.1` the dashboard targets the API at `http://127.0.0.1:5000` automatically, and the status badge shows **Live backend**. To use another API address, set the `api-base-url` meta tag in the page `<head>`:
+The local API is available at:
 
-```html
-<meta name="api-base-url" content="https://api.example.com/api/v1">
+```text
+http://127.0.0.1:5000
 ```
 
-### Run with Docker Compose
+### Start the Frontend
 
-Two compose files exist:
+The frontend should be served over HTTP rather than opened directly through `file://`.
 
-| Command | Where | Result |
-| --- | --- | --- |
-| `docker compose up --build` | repository root | Full stack: dashboard on <http://localhost:8080> (set `WEB_PORT` in `.env` to change it) and API behind Nginx. |
-| `docker compose up --build` | `backend/` | API only on <http://localhost:5000>. |
-| `docker compose run --rm cli` | `backend/` | One-shot CLI run. |
-| `docker compose down -v` | either | Stop and discard the database and reports. |
-
-### Try it with the demo log
-
-Upload `backend/samples/demo.log` on the Upload page, or send it to the API:
+From the repository's `frontend/` directory:
 
 ```bash
-cd backend
-curl -F "file=@samples/demo.log" http://127.0.0.1:5000/api/v1/upload
-```
-
-Expected result: 36 events parsed, 7 threats found, 1 of them critical (riskiest IP `203.0.113.45`).
-
-## Configuration
-
-Settings come from environment variables. `.env.example` documents the defaults; real secrets are never committed (`.env` is git-ignored).
-
-| Variable | Purpose | Default |
-| --- | --- | --- |
-| `DB_PATH` | SQLite database file | `instance/logs.db` |
-| `REPORTS_DIR` | Report output folder | `reports` |
-| `MAX_UPLOAD_MB` | Maximum upload size | `16` |
-| `ANALYSIS_THRESHOLD` | Brute-force threshold: an alert is raised when failed logins exceed it | `5` |
-| `RISK_DECAY_LAMBDA` | Risk score decay rate per hour | empty: `threat_detector.py` uses a 24-hour half-life (about 0.029), `scoring.py` uses 0.05 (see [Known Limitations](#known-limitations)) |
-| `HONEYPOT_IPS` | Honeypot IP addresses that add a risk bonus (+20 in `threat_detector.py`) | empty |
-| `SOCKETIO_ALLOWED_ORIGINS` | Allowed Socket.IO origins | `*` |
-| `SSH_DECOY_ENABLED` | Enable the SSH decoy listener | `0` (off) |
-| `FLASK_ENV` | `development` enables debug mode; use `production` for any shared deployment | `development` |
-| `SECRET_KEY` | Flask secret key | placeholder. With `FLASK_ENV=production` the app refuses to start if the key is missing, empty or a placeholder |
-
-## REST API
-
-All endpoints are under `/api/v1`.
-
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| GET | `/health` | Service health check. |
-| GET | `/summary` | Dashboard counters: total events, total threats, critical threats, unique IPs. |
-| GET | `/stats` | Additional dashboard statistics. |
-| POST | `/upload` | Upload a `.log` or `.txt` file; parse, analyse and store it. |
-| GET | `/threats` | List stored threats, filterable by `ip`, `severity` and `limit`. |
-| GET | `/copilot/<threat_id>` | Explanation and remediation suggestions for one stored threat. |
-| GET | `/export/report` | Download an HTML or JSON report (`?format=html` or `json`). |
-| GET | `/events` | Parsed log events. |
-
-Errors are returned as JSON for status codes 400, 404, 405, 413 and 500.
-
-Example:
-
-```bash
-curl -F "file=@samples/demo.log" http://127.0.0.1:5000/api/v1/upload
-curl "http://127.0.0.1:5000/api/v1/threats?severity=CRITICAL&limit=10"
-```
-
-## Command-Line Interface
-
-Analyse a log file without starting the server:
-
-```bash
-cd backend
-python src/main.py --log samples/demo.log --export html
-python src/main.py --log a.log b.log --export both --threshold 3
-python src/main.py --help
-```
-
-The CLI uses the same analysis modules as the API. See `backend/README.md` for every flag.
-
-## Dashboard
-
-Pages: Overview (`index.html`), Threats (`threats.html`), Threat detail (`threat-detail.html`), Log events (`log-events.html`) and Upload (`upload.html`).
-
-Pages can be checked without a backend by adding a mock option to the URL: `?mock=1` (sample data), `?mock=empty` (empty state) and `?mock=error` (error banner with Retry).
-
-The **Live** badge on the Threats page shows that the Socket.IO connection is working, and new alerts then appear without a refresh. Live alerts work with the local and Docker Compose set-ups; on the hosted demo server the badge shows *Disconnected* (see [Known Limitations](#known-limitations)).
-
-<<<<<<< Updated upstream
-## Detection Rules and Scoring
-=======
-<<<<<<< Updated upstream
-=======
-python -m src.provision_user --role admin  # prompts securely; no default account
-python src/app.py           # API on http://127.0.0.1:5000
-```
->>>>>>> Stashed changes
->>>>>>> Stashed changes
-
-| Rule | Condition |
-| --- | --- |
-| SSH brute force | More than 5 failed logins from one IP within 60 seconds |
-| Web exploits | SQL injection, XSS and directory traversal patterns |
-| Request-rate anomaly | More than 60 requests per minute |
-| Off-hours admin activity | Administrative activity between 00:00 and 05:59 |
-| Scans | More than 20 distinct paths or more than 10 distinct ports within 60 seconds |
-
-<<<<<<< Updated upstream
-=======
-<<<<<<< Updated upstream
-- Start the API with `py src\app.py` (uses `socketio.run`).
-- In Docker the API runs gunicorn with **one** worker and many threads;
-  do not raise `WEB_CONCURRENCY` above 1 or live alerts will be lost.
-- nginx proxies `/socket.io/` with WebSocket upgrade headers.
-- Mock mode (`?mock=1`) never opens a socket.
-barira add the details 
-=======
-```bash
-cd ../frontend
 python -m http.server 8080
 ```
 
-By default the dashboard talks to the API through the `api-base-url` meta tag in its HTML pages. For a local backend, point it at `http://127.0.0.1:5000/api/v1`.
+Open:
 
-### Run with Docker Compose
+```text
+http://127.0.0.1:8080
+```
+
+Configure the frontend API base URL through the `api-base-url` meta tag in the HTML if necessary.
+
+### Docker Compose
+
+From the repository root:
 
 ```bash
 docker compose up --build
 ```
 
-Nginx serves the dashboard and proxies `/api/` and Socket.IO to the API. Redis is internal to the Compose network for shared production rate limiting. Set a random 64-hex-character `SECRET_KEY` in `.env` and configure HTTPS at the public reverse proxy before exposing the service.
+Nginx serves the frontend and proxies backend API and Socket.IO requests.
 
-### Try it with the demo log
+### Demo Log
 
-Upload `samples/demo.log` on the Upload page (or `POST` it to `/api/v1/upload`). Expected result: 36 events parsed, 7 threats found, 1 of them critical.
+The project includes `samples/demo.log` for testing.
+
+Upload it through the dashboard or submit it directly to the API:
+
+```bash
+curl -F "file=@samples/demo.log" http://127.0.0.1:5000/api/v1/upload
+```
+
+The documented expected sample result is 36 parsed events and 7 detected threats, including 1 critical threat. Actual results should be confirmed against the current detection rules.
+
+---
 
 ## Configuration
 
-Settings come from environment variables. `.env.example` documents the defaults; real secrets are never committed (`.env` is git-ignored).
+Application configuration is managed through environment variables. Refer to `backend/.env.example` for available variables and defaults.
 
-| Variable | Purpose | Default |
-| --- | --- | --- |
-| `DB_PATH` | SQLite database file | `instance/logs.db` |
-| `REPORTS_DIR` | Report output folder | `reports` |
-| `MAX_UPLOAD_MB` | Maximum upload size | `16` |
-| `ANALYSIS_THRESHOLD` | Brute-force threshold: an alert is raised when failed logins exceed it | `5` |
-| `RISK_DECAY_LAMBDA` | Risk score decay rate per hour | empty (see [Known Limitations](#known-limitations)) |
-| `HONEYPOT_IPS` | Honeypot IP addresses that add a risk bonus | empty |
-| `CORS_ALLOWED_ORIGINS` | Explicit origins allowed for credentialed API and Socket.IO requests | local development origins; Compose uses localhost:8080 |
-| `RATELIMIT_STORAGE_URI` | Rate-limit store (`memory://` only for dev/test; Redis required in production) | `memory://` locally; Compose Redis |
-| `LOGIN_RATE_LIMIT` | Login attempts per client IP | `10 per minute` |
-| `LOGIN_ACCOUNT_RATE_LIMIT` | Login attempts per hashed account identifier | `10 per minute` |
-| `SSH_DECOY_ENABLED` | Enable the SSH decoy listener | `0` (off) |
-| `SECRET_KEY` | Session HMAC key; production requires at least 32 bytes and rejects placeholders | development-only value locally; generate a random key for deployment |
+| Variable | Description |
+|---|---|
+| `DB_PATH` | Path to the SQLite database |
+| `REPORTS_DIR` | Directory used for report output |
+| `MAX_UPLOAD_MB` | Maximum permitted upload size in MB |
+| `ANALYSIS_THRESHOLD` | Failed-login threshold for brute-force detection |
+| `RISK_DECAY_LAMBDA` | Risk-score decay rate |
+| `HONEYPOT_IPS` | IP addresses associated with honeypot risk adjustments |
+| `CORS_ALLOWED_ORIGINS` | Allowed origins for credentialed API requests |
+| `SOCKETIO_ALLOWED_ORIGINS` | Allowed origins for Socket.IO connections, if supported by the current configuration |
+| `RATELIMIT_STORAGE_URI` | Rate-limit storage backend |
+| `LOGIN_RATE_LIMIT` | Login rate limit per client IP |
+| `LOGIN_ACCOUNT_RATE_LIMIT` | Login rate limit per account identifier |
+| `SSH_DECOY_ENABLED` | Enables or disables the SSH decoy listener |
+| `SECRET_KEY` | Secret key used for cryptographic session protection |
 
-### Accounts, roles and browser sessions
+Do not use placeholder or publicly known secret keys in production.
 
-The first admin account is created explicitly from `backend/` with
-`python -m src.provision_user --role admin`. The command prompts for a username
-and password (minimum 12 characters); credentials are not accepted as command
-line arguments or printed. Only the first admin can be bootstrapped this way.
-Analyst accounts can be provisioned by an operator with
-`python -m src.provision_user --role analyst`.
+---
 
-Analysts may read dashboard, event, threat, Copilot and report data. Admins
-have those permissions and may upload logs. Health, CSRF-token initialization,
-session status, login and existing honeypot decoys remain public.
-Authenticated API writes require the session-bound `X-CSRF-Token`.
-Browser sessions are SQLite-backed, HttpOnly, SameSite=Lax, idle-expire after
-30 minutes and expire absolutely
-after 8 hours. Production cookies are Secure; serve production over HTTPS.
-API responses are not stored by shared caches. Redis-backed limits are
-mandatory in production; development/test memory storage is process-local.
+## Authentication and Access Control
 
-The API health response intentionally omits filesystem paths. The current
-Nginx image serves plain HTTP for local use; put it behind a correctly
-configured TLS terminator for deployment. HSTS is sent only when Flask sees a
-direct HTTPS request; configure HSTS at the trusted TLS edge when TLS is
-terminated upstream.
+THREAT-NEXUS uses authentication and role-based access control to protect application functionality.
+
+### Roles
+
+| Role | Permissions |
+|---|---|
+| Analyst | Read dashboard data, logs, threats, Copilot explanations, and reports |
+| Admin | Analyst permissions and authorized log uploads |
+
+### Account Provisioning
+
+Administrator and analyst accounts are provisioned through the backend CLI.
+
+Create the first administrator:
+
+```bash
+cd backend
+python -m src.provision_user --role admin
+```
+
+Create an analyst account:
+
+```bash
+python -m src.provision_user --role analyst
+```
+
+The provisioning process prompts for credentials securely. Passwords should not be supplied as command-line arguments or committed to the repository.
+
+### Session Security
+
+The application uses server-side sessions and security controls, including:
+
+- HttpOnly session cookies
+- SameSite cookie configuration
+- Session expiration
+- Secure cookies in production
+- CSRF protection for authenticated state-changing requests
+- Role-based authorization
+- Restricted credentialed CORS
+- Rate-limited login attempts
+- No-store cache headers for sensitive API responses
+
+Production deployments must use HTTPS and a properly generated secret key.
+
+---
 
 ## Backup and Restore
 
-With `docker compose up`, the `backup` service saves a verified copy of the database to `./backups` (host folder) every `BACKUP_INTERVAL_HOURS` (default 24) and keeps the newest `BACKUP_KEEP` (default 7). Backups use SQLite's online backup API, so they are safe while the API is writing, and each one is integrity-checked before it is kept.
+The Docker Compose deployment includes a backup service that periodically creates verified SQLite database backups.
+
+### Backup Configuration
+
+| Variable | Description |
+|---|---|
+| `BACKUP_INTERVAL_HOURS` | Backup interval |
+| `BACKUP_KEEP` | Number of recent backups to retain |
+
+Backups use SQLite's online backup functionality and are integrity-checked before retention.
+
+### Backup Commands
+
+Check the backup service logs:
 
 ```bash
-docker compose logs backup                                   # "[backup] wrote ..." = working
-docker compose exec backup python scripts/backup_db.py once  # take a backup right now
+docker compose logs backup
+```
+
+Create a backup immediately:
+
+```bash
+docker compose exec backup python scripts/backup_db.py once
+```
+
+Verify a backup:
+
+```bash
 docker compose exec backup python scripts/backup_db.py verify /backups/<file>.db
 ```
 
-**Restore** (stop the API first so nothing is writing):
+### Restore
+
+Stop the services that may write to the database:
 
 ```bash
 docker compose stop api backup
+```
+
+Restore a selected backup:
+
+```bash
 docker compose run --rm backup python scripts/backup_db.py restore /backups/<file>.db
+```
+
+Restart the services:
+
+```bash
 docker compose start api backup
 ```
 
-Restore refuses a corrupt backup, keeps the replaced database as `logs.db.pre-restore-<time>`, and removes stale `-wal`/`-shm` files.
+The restore procedure verifies the backup, preserves the replaced database, and handles stale SQLite WAL/SHM files according to the restore implementation.
 
-**Restore drill (do this monthly, touches no live data):** restore into a scratch file and check it:
+### Restore Drill
+
+Regular restore drills should be conducted using a scratch database rather than production data.
 
 ```bash
 docker compose run --rm -e DB_PATH=/tmp/drill.db backup python scripts/backup_db.py restore /backups/<file>.db
 ```
 
-`./backups` is on the same machine as the database. Also copy it somewhere else (another disk, cloud storage) so a lost machine does not lose the backups too.
+Keep an additional backup copy on separate storage. Backups stored only on the same machine as the original database may be lost if that machine fails.
 
-## Backup and Restore
-
-With `docker compose up`, the `backup` service saves a verified copy of the database to `./backups` (host folder) every `BACKUP_INTERVAL_HOURS` (default 24) and keeps the newest `BACKUP_KEEP` (default 7). Backups use SQLite's online backup API, so they are safe while the API is writing, and each one is integrity-checked before it is kept.
-
-```bash
-docker compose logs backup                                   # "[backup] wrote ..." = working
-docker compose exec backup python scripts/backup_db.py once  # take a backup right now
-docker compose exec backup python scripts/backup_db.py verify /backups/<file>.db
-```
-
-**Restore** (stop the API first so nothing is writing):
-
-```bash
-docker compose stop api backup
-docker compose run --rm backup python scripts/backup_db.py restore /backups/<file>.db
-docker compose start api backup
-```
-
-Restore refuses a corrupt backup, keeps the replaced database as `logs.db.pre-restore-<time>`, and removes stale `-wal`/`-shm` files.
-
-**Restore drill (do this monthly, touches no live data):** restore into a scratch file and check it:
-
-```bash
-docker compose run --rm -e DB_PATH=/tmp/drill.db backup python scripts/backup_db.py restore /backups/<file>.db
-```
-
-`./backups` is on the same machine as the database. Also copy it somewhere else (another disk, cloud storage) so a lost machine does not lose the backups too.
+---
 
 ## REST API
 
-All endpoints are under `/api/v1`.
+All API endpoints are prefixed with:
 
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| GET | `/health` | Public readiness check; does not reveal filesystem paths. |
-| GET | `/auth/csrf` | Start or refresh the CSRF token for the current browser session. |
-| POST | `/auth/login` | Public login; requires `X-CSRF-Token`; uses generic invalid-credentials errors. |
-| GET | `/auth/session` | Current session status and non-secret account details. |
-| POST | `/auth/logout` | Authenticated analyst/admin; requires `X-CSRF-Token`. |
-| GET | `/summary`, `/stats`, `/threats`, `/events` | Analyst/admin read access. |
-| GET | `/copilot/<threat_id>`, `/export/report` | Analyst/admin read access. |
-| POST | `/upload` | Admin only; requires `X-CSRF-Token`. |
+```text
+/api/v1
+```
 
-The dashboard signs in through `login.html`. API clients must obtain a CSRF
-token, submit credentials to `/auth/login` while retaining the returned
-cookie, and send `X-CSRF-Token` on state-changing requests. Credentialed CORS
-is restricted to `CORS_ALLOWED_ORIGINS`; it is not an authentication or CSRF
-substitute. Sensitive API responses use `Cache-Control: no-store`.
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/health` | Service health check |
+| GET | `/auth/csrf` | Initialize or retrieve CSRF token |
+| POST | `/auth/login` | Authenticate a user |
+| GET | `/auth/session` | Retrieve current session status |
+| POST | `/auth/logout` | End the authenticated session |
+| GET | `/summary` | Retrieve dashboard summary |
+| GET | `/stats` | Retrieve additional statistics |
+| POST | `/upload` | Upload and analyze a log file; admin access required |
+| GET | `/threats` | Retrieve threats, with supported filters |
+| GET | `/events` | Retrieve parsed log events |
+| GET | `/copilot/<threat_id>` | Get a threat explanation and remediation suggestions |
+| GET | `/export/report` | Export an HTML or JSON report |
+
+Authenticated API clients must retain their session cookie and include the CSRF token in state-changing requests.
+
+Credentialed CORS requests are restricted to configured origins. CORS is not a replacement for authentication or CSRF protection.
+
+### Example Requests
+
+Upload a log file:
+
+```bash
+curl -F "file=@samples/demo.log" http://127.0.0.1:5000/api/v1/upload
+```
+
+Retrieve critical threats:
+
+```bash
+curl "http://127.0.0.1:5000/api/v1/threats?severity=CRITICAL&limit=10"
+```
+
+---
 
 ## Command-Line Interface
 
-Analyse a log file without starting the server:
+The CLI can analyze logs without running the Flask server.
+
+Display available options:
 
 ```bash
 cd backend
 python src/main.py --help
 ```
 
-The CLI uses the same analysis modules as the API.
+The CLI reuses the project's parsing, detection, scoring, and reporting components.
+
+---
 
 ## Dashboard
 
-Pages: Overview (`index.html`), Threats (`threats.html`), Threat detail (`threat-detail.html`), Log events (`log-events.html`) and Upload (`upload.html`).
+The browser dashboard provides the following pages:
 
-Pages can be checked without a backend by adding a mock option to the URL: `?mock=1` (sample data), `?mock=empty` (empty state) and `?mock=error` (error banner with Retry).
+| Page | Description |
+|---|---|
+| Overview | Dashboard counters and summary information |
+| Threats | Threat listings, severity and risk information |
+| Threat Detail | Detailed threat information and explanations |
+| Log Events | Parsed event information |
+| Upload | Upload log files for analysis |
 
-The **Live** badge on the Threats page shows that the Socket.IO connection is working. New alerts appear without a refresh.
+The dashboard supports mock modes for frontend testing without a backend:
+
+| Mode | URL Parameter | Description |
+|---|---|---|
+| Sample data | `?mock=1` | Displays mock dashboard data |
+| Empty state | `?mock=empty` | Displays an empty state |
+| Error state | `?mock=error` | Displays an error state |
+
+The Live indicator on the Threats page reflects the Socket.IO connection state. Alerts can appear without requiring a manual page refresh when the connection is working.
+
+---
 
 ## Detection Rules and Scoring
 
-| Rule | Condition |
-| --- | --- |
-| SSH brute force | More than 5 failed logins from one IP within 60 seconds |
-| Web exploits | SQL injection, XSS and directory traversal patterns |
-| Request-rate anomaly | More than 60 requests per minute |
-| Off-hours admin activity | Administrative activity between 00:00 and 05:59 |
-| Scans | More than 20 distinct paths or more than 10 distinct ports within 60 seconds |
+### Detection Rules
 
->>>>>>> Stashed changes
-`alert_manager.py` merges duplicate alerts for the same IP and rule inside a 120-second window.
+| Detection | Description |
+|---|---|
+| SSH Brute Force | Repeated failed logins from the same IP within a detection window |
+| SQL Injection | Requests containing SQL injection indicators |
+| Cross-Site Scripting (XSS) | Requests containing XSS indicators |
+| Directory Traversal | Attempts to access restricted paths |
+| Request-Rate Anomaly | Excessive requests within a defined period |
+| Off-Hours Admin Activity | Administrative activity detected during unusual hours |
+| Path Scan | Requests involving excessive unique paths |
+| Port Scan | Activity involving excessive unique ports |
 
-**Explainable alert score** (`scoring.py`): `min(100, frequency + severity + honeypot bonus)` with time decay.
+Detection thresholds are configurable where supported by the implementation.
 
-- Frequency: 5 points per attempt, capped at 40.
-- Severity: 10, 25, 45 and 60 points for LOW, MEDIUM, HIGH and CRITICAL.
-- Honeypot hit: +80.
-- Default decay: 0.05 per hour.
+### Risk Scoring
 
-<<<<<<< Updated upstream
-`threat_detector.py` also computes per-IP risk scores with its own constants (honeypot bonus +20, 24-hour half-life). See [Known Limitations](#known-limitations).
-=======
-`threat_detector.py` also computes per-IP risk scores with its own constants (see [Known Limitations](#known-limitations)).
->>>>>>> Stashed changes
+The platform calculates threat risk scores on a scale from 0 to 100.
 
-## Deception (Honeypot and SSH Decoy)
+Scoring considers factors such as:
 
-- `honeypot.py` provides HTTP decoy routes that never overlap real routes and record attacker interaction as threat events.
-- `ssh_decoy.py` is an optional SSH decoy listener, **off by default**. Enable it with `SSH_DECOY_ENABLED=1`.
-- The Security Copilot only returns text for human review, and attacker IPs are validated with the `ipaddress` module before use.
+- Threat severity
+- Frequency of suspicious activity
+- Honeypot interactions
+- Time-based score decay
+
+Scores are capped at 100. Risk factors are included where supported to help explain prioritization.
+
+The scoring behaviour and decay parameters are defined in the project's scoring modules and configuration.
+
+---
+
+## Deception
+
+### HTTP Honeypot
+
+The HTTP honeypot provides decoy routes intended to attract suspicious requests. Interactions with these routes are recorded and may contribute to threat detection and risk scoring.
+
+### SSH Decoy
+
+The SSH decoy is an optional listener that records connection and interaction activity.
+
+It is disabled by default and can be enabled through configuration:
+
+```env
+SSH_DECOY_ENABLED=1
+```
+
+Only enable the decoy in an environment where you understand the network exposure and have configured appropriate safeguards. Do not expose decoy listeners unintentionally.
+
+---
 
 ## Testing
 
-<<<<<<< Updated upstream
-THREAT-NEXUS has **293 automated pytest tests in 16 files**, and all pass (run on Windows, Python 3.13.5, 30 November 2026). Coverage of the backend source is **93%** (1,550 statements, 116 missed). The suite runs in about 10 to 14 seconds on Windows and about 3 seconds on Linux.
-=======
-The backend suite currently collects **343 tests**; the latest run completed
-with **342 passed, 1 skipped and 93% source coverage** on Windows/Python 3.14.
->>>>>>> Stashed changes
+The backend tests are maintained under `backend/tests/`.
+
+Run the full test suite from the backend directory:
 
 ```bash
 cd backend
-pip install -r requirements.txt
-python -m pytest -v                        # all tests
-python -m pytest tests/test_parser.py      # one file
-<<<<<<< Updated upstream
-pip install pytest-cov
-python -m pytest --cov=src                 # coverage
+python -m pytest -v
 ```
 
-> Always run the tests from `backend/`. Running pytest from the repository root can collect stray test files outside `backend/tests/` that fail to load.
+Run a specific test file:
 
-| Level | Tools | Files |
-| --- | --- | --- |
-| Unit | pytest | `test_parser.py`, `test_log_parser_basics.py`, `test_threats.py`, `test_alert_manager.py`, `test_scoring.py`, `test_risk_scoring.py`, `test_copilot.py`, `test_reports.py` |
-| Route (API) | pytest + Flask test client | `test_api.py`, `test_honeypot_flask.py`, `test_secret_key.py` |
-=======
-python -m pytest --cov=src                 # coverage
+```bash
+python -m pytest tests/test_parser.py
 ```
 
-> Always run the tests from `backend/`. Running pytest from the repository root also collects stray test files outside `backend/tests/` that fail to load.
+Run tests with coverage:
 
-| Level | Tools | Files |
-| --- | --- | --- |
-| Unit | pytest | `test_parser.py`, `test_threats.py`, `test_scoring.py`, `test_risk_scoring.py`, `test_copilot.py`, `test_reports.py` |
-| Route (API) | pytest + Flask test client | `test_api.py`, `test_honeypot_flask.py` |
-| Authentication/security | pytest + Flask test client | `test_auth_security.py`, `test_provision_user.py`, `test_secret_key.py` |
->>>>>>> Stashed changes
-| Integration | pytest, Flask-SocketIO test client | `test_socketio.py`, `test_streaming.py`, `test_cli.py`, `test_ssh_decoy.py` |
-| Regression | pytest | `test_import_regression.py` |
-| Manual UI | Browser, `?mock=` modes | Dashboard pages |
+```bash
+python -m pytest --cov=src --cov-report=term-missing
+```
 
-<<<<<<< Updated upstream
-Shared fixtures live in `conftest.py`. The lowest-covered module is `app.py` (81%).
-=======
-Shared fixtures live in `conftest.py`.
->>>>>>> Stashed changes
+The test suite covers parsing, detection, scoring, API routes, authentication, database functionality, reporting, CLI behaviour, honeypot functionality, SSH decoy handling, and integration-related behaviour.
 
-**Definition of Done:** `python -m pytest` passes in `backend/`; new behaviour has a test; a bug fix has a test that fails before the fix and passes after it; coverage of the changed module does not drop; CI is green; another member has reviewed the pull request.
+Test counts and coverage can change as the project evolves. Run the commands above for the latest verified results.
+
+---
 
 ## CI/CD Pipeline
 
-One workflow, `.github/workflows/pipeline.yml` ("Threat-Nexus CI/CD Pipeline"), runs on every push and pull request to `development` or `main`, and can be started by hand.
+The project uses GitHub Actions through:
 
-| Job | What it does | Runs when |
-| --- | --- | --- |
-<<<<<<< Updated upstream
-| Build and Unit Tests | Installs Python 3.11 and requirements, compiles all Python files as a syntax check, lints `backend/src` with flake8, runs `python -m pytest -v` from `backend/` | Every run |
-=======
-| Build and Unit Tests | Installs Python 3.11 and requirements, compiles all Python files as a syntax check, runs `python -m pytest -v` from `backend/` | Every run |
->>>>>>> Stashed changes
-| Package Artifact | `docker compose build`, zips the project as `threat-nexus-build.zip` and uploads it as an artifact | After tests pass |
-| Deploy to Staging and Integration Tests | Unpacks the artifact (simulated deployment) and runs the tests again | After packaging |
-| Production Deploy and Smoke Test | Simulated production deployment and smoke test | Only on `main` |
+```text
+.github/workflows/pipeline.yml
+```
 
-**Note:** both deployments are simulated with `echo` and file copies. No server is updated by the pipeline.
+The pipeline is configured to run on supported pushes, pull requests, and manual triggers according to the workflow configuration.
+
+Pipeline activities include:
+
+- Installing project dependencies
+- Syntax checks
+- Automated testing
+- Packaging the project
+- Simulated staging validation
+- Simulated production smoke testing
+
+The deployment stages are simulated. They do not deploy the application to a real production server.
+
+The pipeline should be checked through the GitHub Actions interface for the latest execution status.
+
+---
 
 ## Team Workflow
 
-### Branches
+### Branch Strategy
 
 | Branch | Purpose |
-| --- | --- |
-<<<<<<< Updated upstream
-| `main` | Stable code, shown in the demo. Changes only through pull requests (ruleset *Main Branch Protection*: 1 approval, code-owner review, resolved conversations, required CI checks). |
-=======
-| `main` | Stable code, shown in the demo. Changes only through pull requests (ruleset *Main Branch Protection*). |
->>>>>>> Stashed changes
-| `development` | Integration branch where finished work is combined and tested before reaching `main`. |
-| `insha_dev`, `fariha_dev`, `izza_dev`, `barira_dev` | One personal branch per member. |
-| `fix/*`, `feature/*` | Short-lived topic branches for one bug fix or one task. |
+|---|---|
+| `main` | Stable branch used for releases and demonstrations |
+| `development` | Integration branch for completed work |
+| `insha_dev` | Individual development branch |
+| `fariha_dev` | Individual development branch |
+| `izza_dev` | Individual development branch |
+| `barira_dev` | Individual development branch |
+| `feature/*` | Feature-specific branches |
+| `fix/*` | Bug-fix branches |
 
-### Making a change
+### Making Changes
 
 ```bash
 git checkout development
 git pull origin development
 git checkout -b fix/my-change
-
-# work, then run the tests
-cd backend && python -m pytest && cd ..
-
-git add <files>
-git commit -m "fix: short description of what and why"
-git push -u origin fix/my-change
 ```
 
-Open a pull request into `development`. A teammate other than the author reviews it with the checklist below. Merge only with an approval, a green CI run and no conflicts.
+After implementing a change, run the tests:
 
-### Commit messages
+```bash
+cd backend
+python -m pytest
+```
 
-Start with a type and a colon (`feat`, `fix`, `docs`, `test`, `ci`, `chore`), write the subject in the imperative mood under about 70 characters, describe what changed and why, make one logical change per commit, and never commit `.env`, virtual environments or generated files.
+Commit and push changes on the feature branch when the work is ready, then open a pull request into `development`.
 
-Example: `fix: move copilot import inside _build_alert to break circular import`
+### Commit Messages
 
-### Pull request review checklist
+Use clear, concise commit messages with a type prefix.
 
-- **Scope:** one focused change, clear title and description, linked to an issue (`Closes #...`), no unrelated files or secrets.
-- **Code style:** PEP 8, type hints and docstrings on new functions.
-- **Correctness:** matches the description; edge cases (empty, blank, `None`, hostile input) handled.
-- **Tests:** new behaviour has a test; a bug fix has a test that failed before the fix; `python -m pytest` passes in `backend/`.
-- **Security:** `?` placeholders in SQL, no hard-coded secrets, user-controlled text escaped when displayed.
-- **CI and merge:** CI is green, no conflicts.
-- **Documentation:** README or docs updated when behaviour or setup changes.
+Examples:
+
+```text
+feat: add new threat detection rule
+fix: correct risk scoring calculation
+docs: update installation instructions
+test: add parser regression tests
+ci: improve pipeline validation
+```
+
+### Pull Request Review
+
+Before merging, verify:
+
+- Changes are focused and properly documented.
+- Code follows project coding standards.
+- Tests cover new behaviour and relevant edge cases.
+- Security-sensitive changes have been reviewed.
+- CI checks pass.
+- No secrets or generated files have been included.
+- Documentation is updated where necessary.
+
+---
 
 ## Coding Standards
 
-<<<<<<< Updated upstream
-- PEP 8 style (`snake_case`, `UPPER_CASE` constants, `CapWords` classes), checked with flake8 (`backend/.flake8`, 100 characters; also run in CI).
-=======
-- PEP 8 style (`snake_case`, `UPPER_CASE` constants, `CapWords` classes), checked with flake8.
->>>>>>> Stashed changes
-- Type hints on function signatures; every module starts with `from __future__ import annotations`.
-- A module docstring in every module and docstrings on public functions.
-- Parameterized SQL only: values reach SQLite through `?` placeholders, never string concatenation.
-- No secrets in Git: settings come from environment variables.
-- Defensive input handling: parsers return `None` for lines they cannot read and callers skip them.
-- Separation of concerns: analysis modules do no database or network work, and only `database.py` touches SQL.
+- Follow PEP 8 conventions.
+- Use descriptive variable, function, and class names.
+- Add type hints to function signatures.
+- Document modules and public functions appropriately.
+- Use parameterized SQL queries for database values.
+- Keep secrets and environment-specific settings out of version control.
+- Validate external input.
+- Escape untrusted data when displaying it in the frontend.
+- Maintain separation between API orchestration, analysis, persistence, and presentation.
+- Write tests for new functionality and regression fixes.
+
+---
 
 ## Known Limitations
 
-<<<<<<< Updated upstream
-| # | Limitation | Status / planned action |
-| --- | --- | --- |
-| 1 | **Two scoring implementations.** `scoring.py` uses a honeypot bonus of 80 and decay of 0.05/hour; `threat_detector.py` uses a bonus of 20 and a 24-hour half-life (about 0.029/hour). | Open. Make `scoring.py` the single source of truth. |
-| 2 | **Docstring and type-hint coverage.** 56 of 121 functions (46%) have a docstring, and 106 of 121 (88%) have a return type hint. `db_path` and `conn` in `database.py` are untyped. | Open. Start with `insert_threats()` and the route handlers in `app.py`. |
-| 3 | **No dedicated `test_database.py`**, and `app.py` has the lowest coverage (81%, 38 statements missed). | Open. Add direct database tests and tests for error handlers and Socket.IO events. |
-| 4 | **Stray test files** outside `backend/tests/` never run in CI. | Open. Move them into `backend/tests/` or delete them. |
-| 5 | **Both deployments in the pipeline are simulated.** | Accepted. Add real integration tests and deployment as future work. |
-| 6 | **Hosted deployment differs from a local run**: different risk scores for the same file, and live alerts show *Disconnected* on the hosted server (Socket.IO does not connect through the hosting). | Open. Compare deployed environment variables and code version with the repository. Live alerts work locally and with Docker Compose. |
-| 7 | **Regression tests can pass from the module cache** because both imports run in one process. | Open. Run each import in a subprocess. |
-| 8 | **CI warns about Node.js 20 deprecation** for the pinned actions. | Open. Update the actions when Node.js 24 versions are released. |
+| Limitation | Description |
+|---|---|
+| Scoring consistency | Some modules may use different risk scoring parameters. |
+| Detection accuracy | Rule-based detection may generate false positives or miss threats that require deeper analysis. |
+| Deployment | Staging and production deployment steps in CI are simulations. |
+| Hosted environment | Hosting configurations may affect Socket.IO connectivity and runtime behaviour. |
+| Risk scoring | Risk values may vary depending on configuration, time decay, and detection context. |
+| Threat intelligence | Detection relies primarily on implemented rules rather than a comprehensive external threat intelligence feed. |
 
-Fixed since the first release: default `SECRET_KEY` (the app now refuses to start in production without a real key), missing flake8 configuration and CI lint step, empty required-checks list on `main`, and missing protection rules on the staging and production environments.
-=======
-| # | Limitation | Planned action |
-| --- | --- | --- |
-| 1 | **Two scoring implementations.** `scoring.py` uses a honeypot bonus of 80 and decay of 0.05/hour; `threat_detector.py` uses a bonus of 20 and a 24-hour half-life (about 0.029/hour). | Choose one source of truth. |
-| 2 | **Development secret key.** Local development uses a known placeholder on loopback only. | Production rejects missing/placeholders and requires a 32-byte key; generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. |
-| 3 | **No lint configuration.** There is no `.flake8`, and CI does not run flake8. | Add `.flake8` with one agreed line length and a CI lint step. |
-| 4 | **Docstring coverage is 46%** (106 of 121 functions have return type hints). | Add docstrings, starting with `insert_threats()` and the route handlers in `app.py`. |
-| 5 | **No dedicated `test_database.py`**, and `app.py` has the lowest coverage (81%). | Add direct database tests and tests for error handlers and Socket.IO events. |
-| 6 | **Two stray test files** sit outside `backend/tests/`. | Move or delete them. |
-| 7 | **Ruleset has no required status checks**, so a green pipeline is a team agreement, not a technical block. | Add the CI jobs as required checks on `main`. |
-| 8 | **No protection rules on the staging and production environments.** | Add required reviewers to production. |
-| 9 | **Both deployments in the pipeline are simulated.** | Add real integration tests and deployment. |
-| 10 | **Hosted deployment differs from a local run**: different risk scores for the same file, and live alerts show *Disconnected* on the hosted server (Socket.IO does not connect through the hosting). | Compare deployed environment variables and code version with the repository; live alerts work with the local and Docker Compose set-ups. |
-| 11 | **Regression tests can pass from the module cache** because both imports run in one process. | Run each import in a subprocess. |
-| 12 | **CI warns about Node.js 20 deprecation** for the pinned actions. | Update the actions when Node.js 24 versions are released. |
->>>>>>> Stashed changes
+These limitations should be reassessed as the implementation evolves.
+
+---
 
 ## Team
 
-Group 03: Insha (`inshaits-hub`), Barira Sohail Khan (`barira-sohail`), Izza Maryam (`izzamaryam74-ctrl`) and Fareeha Naveed (`FareehaNaveed`).
+**Group 03**
+
+- Insha — `inshaits-hub`
+- Barira Sohail Khan — `barira-sohail`
+- Izza Maryam — `izzamaryam74-ctrl`
+- Fareeha Naveed — `FareehaNaveed`
+
+---
 
 ## Documentation
 
-<<<<<<< Updated upstream
-Full project documentation (architecture, construction principles, Git workflow, testing, code review, CI, bug lab and review checklist) is delivered with the course submission. Backend details (every module, flag, rule and schema) are in [`backend/README.md`](backend/README.md).
-=======
-Full project documentation (architecture, construction principles, Git workflow, testing, code review, CI, bug lab and review checklist) is delivered with the course submission.
->>>>>>> Stashed changes
->>>>>>> Stashed changes
+Additional backend documentation is available in `backend/README.md`, where applicable.
+
+This project was developed as part of the Software Construction and Development course, with emphasis on modular architecture, defensive security, testing, code quality, collaboration, and CI/CD practices.
