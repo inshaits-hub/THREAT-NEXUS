@@ -187,7 +187,7 @@ def _detect_brute_force(timeline, threshold: int) -> list[dict]:
                 start += 1
             count = end - start + 1
             if count > threshold and start > last_alerted:
-                segment = items[start : end + 1]
+                segment = items[start:end + 1]
                 users = Counter((event.get("user") or "?") for _, event in segment)
                 top_users = ", ".join(name for name, _ in users.most_common(3))
                 severity = (
@@ -348,7 +348,7 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> list[dic
         for end in range(len(items)):
             while items[end][0] - items[start][0] > window:
                 start += 1
-            distinct = len({event.get("path") for _, event in items[start : end + 1]})
+            distinct = len({event.get("path") for _, event in items[start:end + 1]})
             if distinct > web_threshold and start > last_alerted:
                 severity = "HIGH" if distinct > web_threshold * 3 else "MEDIUM"
                 threats.append(
@@ -372,7 +372,7 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> list[dic
             while items[end][0] - items[start][0] > window:
                 start += 1
             distinct = len(
-                {event.get("dst_port") for _, event in items[start : end + 1]}
+                {event.get("dst_port") for _, event in items[start:end + 1]}
             )
             if distinct > port_threshold and start > last_alerted:
                 threats.append(
@@ -407,6 +407,7 @@ def validate_decay_lambda(decay_lambda) -> float:
             f"decay lambda must be a finite number >= 0, got {decay_lambda!r}"
         )
     return value
+
 
 def parse_honeypot_ips(value) -> frozenset:
     """Parse ``HONEYPOT_IPS`` (comma separated string or iterable) into a set."""

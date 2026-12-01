@@ -35,6 +35,7 @@ except ImportError:  # script import (``python src/main.py``)
 
 RULE_WIDTH = 76
 
+
 @dataclass(frozen=True, slots=True)
 class AnalysisResult:
     """Data produced by one CLI analysis run."""
@@ -44,6 +45,7 @@ class AnalysisResult:
     alerts: list[dict[str, Any]]
     summary: dict[str, Any]
     auth_stats: dict[str, Any]
+
 
 def decay_lambda_arg(value: str) -> float:
     """argparse ``type=`` adapter around ``threat_detector.validate_decay_lambda``."""
