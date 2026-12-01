@@ -18,6 +18,7 @@ and pytest without any coupling.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,7 @@ __all__ = [
     "parse_file",
     "parse_timestamp",
     "event_time",
+    "event_destination",
 ]
 
 # --------------------------------------------------------------------------- #
@@ -97,6 +99,7 @@ _AUTH_RULES = [
 ]
 
 _FIREWALL_SRC_RE = re.compile(r"\bSRC=(?P<ip>[0-9A-Fa-f:.]+)")
+_FIREWALL_DST_RE = re.compile(r"\bDST=(?P<ip>[0-9A-Fa-f:.]+)")
 _FIREWALL_DPT_RE = re.compile(r"\bDPT=(?P<port>\d+)")
 _FIREWALL_RE = re.compile(r"\bUFW BLOCK\b|\bDROP\b|iptables", re.IGNORECASE)
 
@@ -169,6 +172,22 @@ def event_time(event: Dict) -> Optional[datetime]:
     if not isinstance(event, dict):
         return None
     return parse_timestamp(event.get("timestamp"))
+
+
+def event_destination(event: Dict) -> Optional[str]:
+    """Return a firewall block's validated destination address, if present."""
+    if not isinstance(event, dict) or event.get("action") != "firewall_block":
+        return None
+    raw_line = event.get("raw_line")
+    if not raw_line:
+        return None
+    match = _FIREWALL_DST_RE.search(str(raw_line))
+    if match is None:
+        return None
+    try:
+        return str(ipaddress.ip_address(match.group("ip")))
+    except ValueError:
+        return None
 
 
 # --------------------------------------------------------------------------- #

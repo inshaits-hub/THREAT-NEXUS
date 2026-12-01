@@ -25,9 +25,9 @@ import re
 from typing import Dict, List, Optional
 
 try:  # package import
-    from .alert_manager import normalize_severity, title_for
+    from .alert_types import normalize_severity, title_for
 except ImportError:  # script import (``python src/main.py``)
-    from alert_manager import normalize_severity, title_for
+    from alert_types import normalize_severity, title_for
 
 __all__ = [
     "analyze",

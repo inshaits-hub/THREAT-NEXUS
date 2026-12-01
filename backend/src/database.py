@@ -7,6 +7,7 @@ dependency) so ``DB_PATH`` works for the CLI, the API and pytest alike.
 from __future__ import annotations
 
 import os
+import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,7 @@ THREAT_COLUMNS = (
     "timestamp",
     "risk_score",
     "attempts",
+    "risk_factors",
 )
 
 #: Newest threats kept on disk; older rows are pruned so endless decoy
@@ -49,7 +51,8 @@ CREATE TABLE IF NOT EXISTS threats (
     path       TEXT,
     timestamp  TEXT,
     risk_score INTEGER DEFAULT 0,
-    attempts   INTEGER DEFAULT 1
+    attempts   INTEGER DEFAULT 1,
+    risk_factors TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS summary (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -130,6 +133,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE threats ADD COLUMN attempts INTEGER DEFAULT 1")
     if existing and "path" not in existing:
         conn.execute("ALTER TABLE threats ADD COLUMN path TEXT")
+    if existing and "risk_factors" not in existing:
+        conn.execute(
+            "ALTER TABLE threats ADD COLUMN risk_factors TEXT NOT NULL DEFAULT '[]'"
+        )
 
 
 def init_db(db_path=None) -> str:
@@ -198,6 +205,7 @@ def insert_threats(threats: Iterable[Dict], db_path=None, conn=None) -> int:
                 threat.get("timestamp"),
                 int(threat.get("risk_score") or 0),
                 attempts,
+                json.dumps(threat.get("risk_factors") or [], separators=(",", ":")),
             )
         )
     return _write(
@@ -274,7 +282,8 @@ def get_threats(
     sql += " ORDER BY CASE upper(severity) WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 "
     sql += "WHEN 'MEDIUM' THEN 2 ELSE 3 END, risk_score DESC, id ASC"
     if limit:
-        sql += f" LIMIT {int(limit)}"
+        sql += " LIMIT ?"
+        params.append(int(limit))
 
     own = conn is None
     connection = conn or get_connection(db_path)
@@ -283,6 +292,21 @@ def get_threats(
     finally:
         if own:
             connection.close()
+
+
+def store_analysis(events, threats, summary, db_path=None) -> None:
+    """Persist one analysis atomically, rolling back all writes on failure."""
+    connection = get_connection(db_path)
+    try:
+        insert_logs(events, conn=connection)
+        insert_threats(threats, conn=connection)
+        save_summary(summary, conn=connection)
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def get_logs(

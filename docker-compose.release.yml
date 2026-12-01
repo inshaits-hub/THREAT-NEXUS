@@ -1,0 +1,99 @@
+# ---------------------------------------------------------------------------
+# THREAT-NEXUS - run a published release WITHOUT cloning the repository.
+#
+# Attached to every GitHub Release together with .env.example.
+#
+#   1. Save this file and .env.example in one folder.
+#   2. copy .env.example .env        (cp on Mac/Linux)
+#   3. Put a real SECRET_KEY in .env:
+#        python -c "import secrets; print(secrets.token_hex(32))"
+#   4. docker compose -f docker-compose.release.yml up -d
+#   5. Open http://localhost:8080
+#
+# Pin a version by adding THREAT_NEXUS_VERSION=1.0.0 to .env (default: latest).
+# Stop with: docker compose -f docker-compose.release.yml down
+# (add -v to also DISCARD the database).
+# ---------------------------------------------------------------------------
+services:
+  api:
+    image: ghcr.io/inshaits-hub/threat-nexus-api:${THREAT_NEXUS_VERSION:-latest}
+    container_name: threat-nexus-api
+    expose:
+      - "5000"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "5000"
+      DB_PATH: instance/logs.db
+      REPORTS_DIR: reports
+      ANALYSIS_THRESHOLD: "5"
+      RISK_DECAY_LAMBDA: "${RISK_DECAY_LAMBDA:-}"
+      HONEYPOT_IPS: "${HONEYPOT_IPS:-}"
+      MAX_UPLOAD_MB: "16"
+      FLASK_ENV: production
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in .env - see .env.example}"
+      RATELIMIT_STORAGE_URI: redis://redis:6379/0
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - db-data:/app/instance
+      - reports-data:/app/reports
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request
+          url = "http://127.0.0.1:5000/api/v1/health"
+          sys.exit(0 if urllib.request.urlopen(url, timeout=4).status == 200 else 1)
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  web:
+    image: ghcr.io/inshaits-hub/threat-nexus-web:${THREAT_NEXUS_VERSION:-latest}
+    container_name: threat-nexus-web
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backup:
+    # Same image as the API; the script lives inside it (scripts/backup_db.py).
+    image: ghcr.io/inshaits-hub/threat-nexus-api:${THREAT_NEXUS_VERSION:-latest}
+    container_name: threat-nexus-backup
+    command: ["python", "scripts/backup_db.py"]
+    user: "0:0"   # ./backups is root-owned on Linux; see docker-compose.yml
+    environment:
+      DB_PATH: /data/logs.db
+      BACKUP_DIR: /backups
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
+      BACKUP_KEEP: "${BACKUP_KEEP:-7}"
+    volumes:
+      - db-data:/data
+      - ./backups:/backups
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: threat-nexus-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  reports-data:

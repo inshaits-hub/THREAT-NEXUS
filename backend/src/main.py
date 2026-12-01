@@ -92,6 +92,32 @@ def _risk_style(score: int) -> str:
     return "dim"
 
 
+def _decay_lambda_argument(value: str) -> float:
+    try:
+        return threat_detector.validate_decay_lambda(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _analysis_configuration(args, parser):
+    lambda_value = args.decay_lambda
+    if lambda_value is None:
+        lambda_value = os.environ.get("RISK_DECAY_LAMBDA", "")
+        if not lambda_value.strip():
+            lambda_value = threat_detector.DEFAULT_DECAY_LAMBDA
+    try:
+        decay_lambda = threat_detector.validate_decay_lambda(lambda_value)
+        configured_honeypots = (
+            args.honeypot_ips
+            if args.honeypot_ips is not None
+            else os.environ.get("HONEYPOT_IPS", "")
+        )
+        honeypot_ips = threat_detector.parse_honeypot_ips(configured_honeypots)
+    except ValueError as exc:
+        parser.error(f"--decay-lambda/--honeypot-ips: {exc}")
+    return decay_lambda, honeypot_ips
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cyber-log-analyzer",
@@ -123,6 +149,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=int(os.environ.get("ANALYSIS_THRESHOLD", "5")),
         help="Brute-force threshold: alert when failures exceed this within 60s "
         "(default: 5).",
+    )
+    parser.add_argument(
+        "--decay-lambda",
+        type=_decay_lambda_argument,
+        default=None,
+        help="Risk-score decay rate per hour (default: 24h half-life; 0 disables decay).",
+    )
+    parser.add_argument(
+        "--honeypot-ips",
+        default=None,
+        help="Comma-separated honeypot destination IPs (default: HONEYPOT_IPS).",
     )
     parser.add_argument(
         "--db", default=None, help="SQLite path (default: DB_PATH from .env)."
@@ -260,7 +297,9 @@ def _print_report_paths(paths: List[str], color: bool) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = build_arg_parser().parse_args(argv)
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    decay_lambda, honeypot_ips = _analysis_configuration(args, parser)
     color = color_enabled() if args.color is None else args.color
 
     events: List[dict] = []
@@ -279,7 +318,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not loaded:
             return 1
 
-    threats = threat_detector.detect_threats(events, threshold=args.threshold)
+    threats = threat_detector.detect_threats(
+        events,
+        threshold=args.threshold,
+        decay_lambda=decay_lambda,
+        honeypot_ips=honeypot_ips,
+    )
     alerts = alert_manager.process_alerts(threats)
     summary = report_generator.build_summary(events, alerts)
     auth_stats = auth_analyzer.analyze_authentication(events)

@@ -14,78 +14,47 @@ presentation-ready alerts:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Dict, Iterable, List, Tuple
 
 try:  # package import
+    from .alert_types import (
+        BADGE_COLORS,
+        SEVERITY_ALIASES,
+        SEVERITY_RANK,
+        badge_for,
+        normalize_severity,
+        title_for,
+    )
     from .log_parser import parse_timestamp
 except ImportError:  # script import (``python src/main.py``)
+    from alert_types import (
+        BADGE_COLORS,
+        SEVERITY_ALIASES,
+        SEVERITY_RANK,
+        badge_for,
+        normalize_severity,
+        title_for,
+    )
     from log_parser import parse_timestamp
-SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
-BADGE_COLORS = {
-    "CRITICAL": "red",
-    "HIGH": "orange",
-    "MEDIUM": "yellow",
-    "LOW": "blue",
-}
-SEVERITY_ALIASES = {
-    "MED": "MEDIUM",
-    "MOD": "MEDIUM",
-    "WARN": "MEDIUM",
-    "WARNING": "MEDIUM",
-    "SEVERE": "HIGH",
-    "CRIT": "CRITICAL",
-    "INFO": "LOW",
-    "MINOR": "LOW",
-    "NOTICE": "LOW",
-}
 #: Redundant alerts for the same IP + rule merged when they overlap in time.
 DEDUPE_WINDOW_SECONDS = 120
 
-TITLES = {
-    "SSH_BRUTE_FORCE": "SSH Brute-Force Attack",
-    "SSH_BRUTE_FORCE_SUCCESS": "Successful Brute-Force Login",
-    "SQL_INJECTION": "SQL Injection Attempt",
-    "XSS_ATTEMPT": "Cross-Site Scripting Attempt",
-    "DIRECTORY_TRAVERSAL": "Directory Traversal Attempt",
-    "TRAFFIC_SPIKE": "Traffic Spike / Volumetric Pattern",
-    "OFF_HOUR_ADMIN": "Off-Hour Administrative Activity",
-    "WEB_DIRECTORY_SCAN": "Web Content Scan",
-    "PORT_SCAN": "Port Scan",
-}
+
+__all__ = [
+    "BADGE_COLORS",
+    "DEDUPE_WINDOW_SECONDS",
+    "SEVERITY_ALIASES",
+    "SEVERITY_RANK",
+    "badge_for",
+    "normalize_severity",
+    "process_alerts",
+    "severity_counts",
+    "title_for",
+]
 
 
-def normalize_severity(value=None, risk_score=None) -> str:
-    """Canonical severity for a threat (aliases resolved, score-derived fallback)."""
-    if isinstance(value, str) and value.strip():
-        key = value.strip().upper()
-        key = SEVERITY_ALIASES.get(key, key)
-        if key in SEVERITY_RANK:
-            return key
-    try:
-        score = int(risk_score or 0)
-    except (TypeError, ValueError):
-        score = 0
-    if score >= 80:
-        return "CRITICAL"
-    if score >= 60:
-        return "HIGH"
-    if score >= 30:
-        return "MEDIUM"
-    return "LOW"
-
-
-def badge_for(severity) -> str:
-    return BADGE_COLORS.get(normalize_severity(severity), "blue")
-
-
-def title_for(threat_type) -> str:
-    return TITLES.get(
-        threat_type, str(threat_type or "Security Event").replace("_", " ").title()
-    )
-
-
-def severity_counts(alerts: Iterable[Dict]) -> Dict[str, int]:
+def severity_counts(alerts: Iterable[dict]) -> dict[str, int]:
     counts = {name: 0 for name in SEVERITY_RANK}
     for alert in alerts or []:
         severity = normalize_severity(
@@ -95,7 +64,7 @@ def severity_counts(alerts: Iterable[Dict]) -> Dict[str, int]:
     return counts
 
 
-def _build_alert(item: Dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> Dict:
+def _build_alert(item: dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> Dict:
     try:
         from .copilot import generate_copilot_output
     except ImportError:
@@ -157,10 +126,10 @@ def _build_alert(item: Dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> Dict
 
 
 def process_alerts(
-    raw_threats: Iterable[Dict], dedupe_window: int = DEDUPE_WINDOW_SECONDS
-) -> List[Dict]:
+    raw_threats: Iterable[dict], dedupe_window: int = DEDUPE_WINDOW_SECONDS
+) -> list[dict]:
     """Categorize, deduplicate and badge raw threat records."""
-    groups: Dict[Tuple[str, str], List[Dict]] = {}
+    groups: dict[tuple[str, str], list[dict]] = {}
     for threat in raw_threats or []:
         severity = normalize_severity(
             threat.get("severity"), threat.get("risk_score")
@@ -189,7 +158,7 @@ def process_alerts(
         }
         groups.setdefault((item["ip"], item["type"]), []).append(item)
 
-    alerts: List[Dict] = []
+    alerts: list[dict] = []
     for (_ip, _kind), items in groups.items():
         items.sort(
             key=lambda entry: (
@@ -199,7 +168,7 @@ def process_alerts(
             )
         )
         current = items[0]
-        pending: List[Dict] = []
+        pending: list[dict] = []
         for item in items[1:]:
             mergeable = (
                 current["_last"] is not None

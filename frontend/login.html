@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign in - THREAT-NEXUS</title>
+  <script src="js/head.js"></script>
+</head>
+
+<body class="bg-surface text-on-surface font-body-md text-body-md antialiased m-0 p-0">
+  <main class="min-h-screen flex items-center justify-center p-4">
+    <section class="card w-full max-w-[420px]" aria-labelledby="login-title">
+      <div class="card-body">
+        <h1 class="page-title mb-2" id="login-title">Sign in to THREAT-NEXUS</h1>
+        <p class="text-secondary mb-5">Use an account provisioned by your administrator.</p>
+        <form id="login-form">
+          <div class="field mb-4">
+            <label class="field-label" for="login-username">Username</label>
+            <input class="input" id="login-username" name="username" type="text"
+              autocomplete="username" required maxlength="64">
+          </div>
+          <div class="field mb-4">
+            <label class="field-label" for="login-password">Password</label>
+            <input class="input" id="login-password" name="password" type="password"
+              autocomplete="current-password" required maxlength="1024">
+          </div>
+          <p class="text-[13px] text-sev-critical-text mb-4" id="login-error"
+            role="alert" aria-live="polite" hidden></p>
+          <button class="btn btn-primary w-full" id="login-submit" type="submit">
+            Sign in
+          </button>
+        </form>
+      </div>
+    </section>
+  </main>
+  <script src="js/config.js"></script>
+  <script src="js/services/auth.js"></script>
+</body>
+
+</html>

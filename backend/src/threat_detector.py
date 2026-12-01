@@ -19,6 +19,8 @@ The module is pure Python: no Flask, no database.
 
 from __future__ import annotations
 
+import ipaddress
+import math
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
@@ -27,10 +29,12 @@ from urllib.parse import unquote
 
 try:  # package import
     from .auth_analyzer import FAILURE_ACTIONS, SENSITIVE_ACCOUNTS, failure_events
-    from .log_parser import event_time
+    from .alert_types import title_for
+    from .log_parser import event_destination, event_time
 except ImportError:  # script import (``python src/main.py``)
     from auth_analyzer import FAILURE_ACTIONS, SENSITIVE_ACCOUNTS, failure_events
-    from log_parser import event_time
+    from alert_types import title_for
+    from log_parser import event_destination, event_time
 
 BRUTE_FORCE_WINDOW_SECONDS = 60
 DEFAULT_THRESHOLD = 5
@@ -98,6 +102,36 @@ RULE_WEIGHTS = {
     "TRAFFIC_SPIKE": 15,
     "OFF_HOUR_ADMIN": 10,
 }
+DEFAULT_DECAY_LAMBDA = math.log(2) / 24
+HONEYPOT_BONUS = 20
+
+
+def parse_honeypot_ips(values) -> frozenset[str]:
+    """Parse and validate configured honeypot destination addresses."""
+    if values is None:
+        return frozenset()
+    candidates = values.split(",") if isinstance(values, str) else values
+    parsed = set()
+    for candidate in candidates:
+        text = str(candidate).strip()
+        if not text:
+            continue
+        try:
+            parsed.add(str(ipaddress.ip_address(text)))
+        except ValueError as exc:
+            raise ValueError(f"Invalid honeypot IP address: {text!r}") from exc
+    return frozenset(parsed)
+
+
+def validate_decay_lambda(value) -> float:
+    """Return a finite, non-negative decay rate or raise ``ValueError``."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("decay lambda must be a non-negative finite number") from exc
+    if not math.isfinite(result) or result < 0:
+        raise ValueError("decay lambda must be a non-negative finite number")
+    return result
 
 
 # --------------------------------------------------------------------------- #
@@ -383,49 +417,167 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> List[Dic
 # --------------------------------------------------------------------------- #
 # Rule 5: IP reputation scoring (0 - 100)
 # --------------------------------------------------------------------------- #
-def compute_ip_risk_scores(events: Iterable[Dict], threats: Iterable[Dict]) -> Dict[str, int]:
-    """Dynamic per-IP risk score: cumulative flag severity + attempt frequency.
+def explain_ip_risk_scores(
+    events: Iterable[Dict],
+    threats: Iterable[Dict],
+    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
+    honeypot_ips=None,
+) -> Dict[str, Dict]:
+    """Build deterministic, factorized and time-decayed IP risk assessments."""
+    decay_lambda = validate_decay_lambda(decay_lambda)
+    configured_honeypots = parse_honeypot_ips(honeypot_ips)
+    valid_events = [event for event in events or [] if isinstance(event, dict)]
+    valid_threats = [threat for threat in threats or [] if isinstance(threat, dict)]
 
-    * each distinct rule type fired for an IP adds its weight (repeats of the
-      same rule do not stack),
-    * failed logins add up to +25,
-    * requests carrying exploit patterns add up to +15,
-    * the final score is clamped to 0-100.
-    """
-    events = list(events)
-    threats = list(threats)
+    latest_by_ip = {}
+    event_times = []
+    for event in valid_events:
+        moment = event_time(event)
+        ip = event.get("ip")
+        if moment is None:
+            continue
+        event_times.append(moment)
+        if ip:
+            latest_by_ip[ip] = max(latest_by_ip.get(ip, moment), moment)
+    newest_event = max(event_times, default=None)
 
-    weighted: Dict[Tuple[str, str], int] = {}
-    for threat in threats:
+    rules_by_ip = defaultdict(dict)
+    for threat in valid_threats:
         ip = threat.get("ip")
+        kind = str(threat.get("type") or "UNKNOWN")
+        if ip:
+            rules_by_ip[ip][kind] = RULE_WEIGHTS.get(kind, 10)
+
+    failed_by_ip = Counter()
+    for event in failure_events(valid_events):
+        if event.get("ip"):
+            failed_by_ip[event["ip"]] += 1
+
+    exploits_by_ip = Counter()
+    honeypot_targets_by_ip = defaultdict(set)
+    for event in valid_events:
+        ip = event.get("ip")
         if not ip:
             continue
-        key = (ip, threat.get("type"))
-        weighted[key] = max(
-            weighted.get(key, 0), RULE_WEIGHTS.get(threat.get("type"), 10)
+        if event.get("log_type") == "web" and matched_exploit(event)[0] is not None:
+            exploits_by_ip[ip] += 1
+        destination = event_destination(event)
+        if (
+            destination in configured_honeypots
+            and ip not in configured_honeypots
+        ):
+            honeypot_targets_by_ip[ip].add(destination)
+
+    candidates = (
+        set(rules_by_ip)
+        | set(failed_by_ip)
+        | set(exploits_by_ip)
+        | set(honeypot_targets_by_ip)
+    )
+    assessments = {}
+    for ip in sorted(candidates):
+        factors = []
+        rule_points = sum(rules_by_ip[ip].values())
+        for kind, points in sorted(rules_by_ip[ip].items()):
+            factors.append(
+                {
+                    "factor": f"rule:{kind}",
+                    "points": points,
+                    "detail": f"{title_for(kind)} contributes {points} points.",
+                }
+            )
+
+        failure_count = failed_by_ip[ip]
+        frequency = min(25, failure_count * 2)
+        if frequency:
+            factors.append(
+                {
+                    "factor": "failed_logins",
+                    "points": frequency,
+                    "detail": f"{failure_count} failed login attempts.",
+                }
+            )
+
+        exploit_count = exploits_by_ip[ip]
+        exploit_points = min(15, exploit_count)
+        if exploit_points:
+            factors.append(
+                {
+                    "factor": "exploit_requests",
+                    "points": exploit_points,
+                    "detail": f"{exploit_count} exploit-pattern requests.",
+                }
+            )
+
+        honeypot_targets = sorted(honeypot_targets_by_ip[ip])
+        honeypot_bonus = HONEYPOT_BONUS if honeypot_targets else 0
+        if honeypot_bonus:
+            factors.append(
+                {
+                    "factor": "honeypot",
+                    "points": honeypot_bonus,
+                    "detail": "Firewall traffic targeted configured honeypot "
+                    f"{', '.join(honeypot_targets)}.",
+                }
+            )
+
+        raw_score = rule_points + frequency + exploit_points + honeypot_bonus
+        base_score = min(100, raw_score)
+        if raw_score > 100:
+            factors.append(
+                {
+                    "factor": "capped_at_100",
+                    "points": 100 - raw_score,
+                    "detail": f"Raw score {raw_score} capped at 100.",
+                }
+            )
+
+        last_event = latest_by_ip.get(ip)
+        hours = (
+            max(0.0, (newest_event - last_event).total_seconds() / 3600.0)
+            if newest_event is not None and last_event is not None
+            else 0.0
         )
+        decay_factor = math.exp(-decay_lambda * hours)
+        score = int(base_score * decay_factor + 0.5)
+        if score != base_score:
+            factors.append(
+                {
+                    "factor": "time_decay",
+                    "points": score - base_score,
+                    "detail": f"Score decayed over {hours:.2f} hours.",
+                }
+            )
 
-    base: Counter = Counter()
-    for (ip, _kind), weight in weighted.items():
-        base[ip] += weight
+        assessments[ip] = {
+            "score": score,
+            "base_score": base_score,
+            "frequency_points": frequency,
+            "severity_points": rule_points,
+            "exploit_points": exploit_points,
+            "honeypot_bonus": honeypot_bonus,
+            "hours_since_last_event": hours,
+            "decay_factor": decay_factor,
+            "last_event": last_event.isoformat(sep=" ") if last_event else None,
+            "factors": factors,
+        }
+    return assessments
 
-    failures: Counter = Counter()
-    for event in failure_events(events):
-        if event.get("ip"):
-            failures[event["ip"]] += 1
 
-    exploits: Counter = Counter()
-    for event, _moment in _timeline(events):
-        if matched_exploit(event)[0] is not None and event.get("ip"):
-            exploits[event["ip"]] += 1
-
-    scores: Dict[str, int] = {}
-    for ip in set(base) | set(failures) | set(exploits):
-        score = base[ip] + min(25, failures[ip] * 2) + min(15, exploits[ip])
-        score = max(0, min(100, score))
-        if score > 0:
-            scores[ip] = score
-    return scores
+def compute_ip_risk_scores(
+    events: Iterable[Dict],
+    threats: Iterable[Dict],
+    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
+    honeypot_ips=None,
+) -> Dict[str, int]:
+    """Return each IP's integer score while retaining zero-score activity."""
+    assessments = explain_ip_risk_scores(
+        events,
+        threats,
+        decay_lambda=decay_lambda,
+        honeypot_ips=honeypot_ips,
+    )
+    return {ip: assessment["score"] for ip, assessment in assessments.items()}
 
 
 # --------------------------------------------------------------------------- #
@@ -437,6 +589,8 @@ def detect_threats(
     spike_threshold: int = DEFAULT_SPIKE_THRESHOLD,
     web_scan_threshold: int = DEFAULT_WEB_SCAN_THRESHOLD,
     port_scan_threshold: int = DEFAULT_PORT_SCAN_THRESHOLD,
+    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
+    honeypot_ips=None,
 ) -> List[Dict]:
     """Run every heuristic rule over ``events``.
 
@@ -448,6 +602,7 @@ def detect_threats(
     sorted chronologically, where ``risk_score`` is the offending IP's
     reputation score (0-100).
     """
+    events = list(events)
     timeline = _timeline(events)
 
     threats: List[Dict] = []
@@ -456,9 +611,16 @@ def detect_threats(
     threats.extend(_detect_anomalies(timeline, spike_threshold))
     threats.extend(_detect_scans(timeline, web_scan_threshold, port_scan_threshold))
 
-    scores = compute_ip_risk_scores(events, threats)
+    assessments = explain_ip_risk_scores(
+        events,
+        threats,
+        decay_lambda=decay_lambda,
+        honeypot_ips=honeypot_ips,
+    )
     for threat in threats:
-        threat["risk_score"] = scores.get(threat.get("ip"), 0)
+        assessment = assessments.get(threat.get("ip"))
+        threat["risk_score"] = assessment["score"] if assessment else 0
+        threat["risk_factors"] = list(assessment["factors"]) if assessment else []
 
     threats.sort(key=lambda item: (item.get("timestamp") or "", item.get("type") or ""))
     return threats
