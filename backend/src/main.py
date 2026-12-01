@@ -12,8 +12,9 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional
+from typing import Any
 
 try:  # package import (``python -m src.main`` / pytest)
     from . import (
@@ -33,6 +34,17 @@ except ImportError:  # script import (``python src/main.py``)
     import threat_detector
 
 RULE_WIDTH = 76
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisResult:
+    """Data produced by one CLI analysis run."""
+
+    files: list[str]
+    events: list[dict[str, Any]]
+    alerts: list[dict[str, Any]]
+    summary: dict[str, Any]
+    auth_stats: dict[str, Any]
 
 
 def decay_lambda_arg(value: str) -> float:
@@ -70,6 +82,7 @@ SEVERITY_STYLES = {
 
 
 def color_enabled() -> bool:
+    """Return whether terminal output should include ANSI colors."""
     if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("FORCE_COLOR"):
@@ -102,6 +115,7 @@ def _risk_style(score: int) -> str:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
+    """Build the argument parser for the standalone command-line interface."""
     parser = argparse.ArgumentParser(
         prog="cyber-log-analyzer",
         description="THREAT-NEXUS- standalone CLI (no Flask needed).",
@@ -184,49 +198,51 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def _row(label: str, value: str, color: bool, value_style: str = "") -> None:
     """Aligned ``label    : value`` line with an optionally colored value."""
-    key = _paint("{:<20}: ".format(label), "dim", color)
-    print("  {}{}".format(key, _paint(value, value_style, color) if value_style else value))
+    key = _paint(f"{label:<20}: ", "dim", color)
+    styled_value = _paint(value, value_style, color) if value_style else value
+    print(f"  {key}{styled_value}")
 
 
 def _print_summary(
-    files: List[str],
-    events: List[dict],
-    alerts: List[dict],
-    summary: dict,
-    auth_stats: dict,
+    analysis: AnalysisResult,
     top: int,
     color: bool = False,
 ) -> None:
-    severity = summary.get("severity_counts", {})
-    riskiest = (summary.get("top_risk_ips") or [{}])[0]
+    """Print the human-readable summary and highest-priority alerts."""
+    severity = analysis.summary.get("severity_counts", {})
+    riskiest = (analysis.summary.get("top_risk_ips") or [{}])[0]
     rule = _paint("=" * RULE_WIDTH, "cyan", color)
 
     print(rule)
     print(_paint("  THREAT-NEXUS - EXECUTIVE SUMMARY", "bold", color))
     print(rule)
-    _row("Log files", ", ".join(files), color)
-    _row("Parsed events", str(summary.get("total_events", len(events))), color, "bold")
-    _row("Unique IPs", str(summary.get("unique_ips", 0)), color)
+    _row("Log files", ", ".join(analysis.files), color)
+    _row(
+        "Parsed events",
+        str(analysis.summary.get("total_events", len(analysis.events))),
+        color,
+        "bold",
+    )
+    _row("Unique IPs", str(analysis.summary.get("unique_ips", 0)), color)
 
-    rate = auth_stats["success_rate"]
+    rate = analysis.auth_stats["success_rate"]
     rate_style = "green" if rate >= 0.9 else ("yellow" if rate >= 0.5 else "red")
     _row(
         "Auth success/fail",
-        f"{auth_stats['successful_logins']}/{auth_stats['failed_logins']} "
+        f"{analysis.auth_stats['successful_logins']}/"
+        f"{analysis.auth_stats['failed_logins']} "
         f"(rate {rate:.0%})",
         color,
         rate_style,
     )
 
     breakdown = " | ".join(
-        "{} {}".format(
-            _paint(name, _severity_style(name), color), severity.get(name, 0)
-        )
+        f"{_paint(name, _severity_style(name), color)} {severity.get(name, 0)}"
         for name in ("CRITICAL", "HIGH", "MEDIUM", "LOW")
     )
     _row(
         "Threats detected",
-        "{}  ({})".format(summary.get("total_threats", len(alerts)), breakdown),
+        f"{analysis.summary.get('total_threats', len(analysis.alerts))}  ({breakdown})",
         color,
         "bold",
     )
@@ -235,74 +251,70 @@ def _print_summary(
         score = riskiest.get("risk_score", 0)
         _row(
             "Riskiest IP",
-            "{} ({}/100)".format(
-                riskiest["ip"], _paint(str(score), _risk_style(score), color)
-            ),
+            f"{riskiest['ip']} ({_paint(str(score), _risk_style(score), color)}/100)",
             color,
         )
-    if auth_stats["high_risk_accounts"]:
+    if analysis.auth_stats["high_risk_accounts"]:
         names = ", ".join(
-            account["user"] for account in auth_stats["high_risk_accounts"][:5]
+            account["user"] for account in analysis.auth_stats["high_risk_accounts"][:5]
         )
         _row("High-risk accounts", names, color, "red")
 
     print(_paint("-" * RULE_WIDTH, "cyan", color))
     print(
         _paint(
-            "  TOP ALERTS (showing {} of {})".format(min(top, len(alerts)), len(alerts)),
+            f"  TOP ALERTS (showing {min(top, len(analysis.alerts))} "
+            f"of {len(analysis.alerts)})",
             "bold",
             color,
         )
     )
-    if not alerts:
+    if not analysis.alerts:
         print("  No threats detected.")
-    for alert in alerts[:top]:
+    for alert in analysis.alerts[:top]:
         # Truncate the plain text first so escape codes never eat the budget.
         details = alert["details"]
         if len(details) > RULE_WIDTH - 8:
             details = details[: RULE_WIDTH - 11] + "..."
         badge = _paint(
-            "[{:<8}]".format(alert["severity"]),
+            f"[{alert['severity']:<8}]",
             _severity_style(alert["severity"]),
             color,
         )
         risk = _paint(str(alert["risk_score"]), _risk_style(alert["risk_score"]), color)
-        print(
-            "  {} {} - {} (risk {})".format(
-                badge, alert["title"], alert["ip"], risk
-            )
-        )
-        print("      {}".format(_paint(details, "dim", color)))
+        print(f"  {badge} {alert['title']} - {alert['ip']} (risk {risk})")
+        print(f"      {_paint(details, 'dim', color)}")
     print(rule)
 
 
-def _print_report_paths(paths: List[str], color: bool) -> None:
+def _print_report_paths(paths: list[str], color: bool) -> None:
+    """Print generated report paths, applying color only when requested."""
     print(_paint("  Report(s) written:", "bold", color))
     for path in paths:
-        print("    {}".format(_paint(path, "green", color)))
+        print(f"    {_paint(path, 'green', color)}")
     print(_paint("=" * RULE_WIDTH, "cyan", color))
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    args = build_arg_parser().parse_args(argv)
-    color = color_enabled() if args.color is None else args.color
-
-    events: List[dict] = []
-    loaded: List[str] = []
-    failures: List[str] = []
-    for filepath in args.log:
+def _load_log_files(
+    filepaths: list[str],
+) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+    """Load readable logs and collect failures without discarding valid inputs."""
+    events: list[dict[str, Any]] = []
+    loaded: list[str] = []
+    failures: list[str] = []
+    for filepath in filepaths:
         try:
             events.extend(log_parser.parse_file(filepath))
             loaded.append(filepath)
         except OSError as exc:
             failures.append(f"{filepath} ({exc.strerror or exc})")
+    return loaded, events, failures
 
-    if failures:
-        for failure in failures:
-            print(f"[error] cannot read log file: {failure}", file=sys.stderr)
-        if not loaded:
-            return 1
 
+def _analyze_logs(
+    files: list[str], events: list[dict[str, Any]], args: argparse.Namespace
+) -> AnalysisResult:
+    """Run detection, scoring, reporting summary, and auth analysis."""
     threats = threat_detector.detect_threats(
         events,
         threshold=args.threshold,
@@ -312,47 +324,60 @@ def main(argv: Optional[List[str]] = None) -> int:
     alerts = alert_manager.process_alerts(threats)
     summary = report_generator.build_summary(events, alerts)
     auth_stats = auth_analyzer.analyze_authentication(events)
+    return AnalysisResult(files, events, alerts, summary, auth_stats)
 
-    if not args.no_save:
-        if args.db:
-            database.set_db_path(args.db)
-        database.init_db()
-        # Single transaction so logs/threats/summary stay consistent.
-        conn = database.get_connection()
-        try:
-            database.insert_logs(events, conn=conn)
-            database.insert_threats(alerts, conn=conn)
-            database.save_summary(summary, conn=conn)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
-    if not args.quiet:
-        _print_summary(loaded, events, alerts, summary, auth_stats, args.top, color)
+def _persist_analysis(analysis: AnalysisResult, database_path: str | None) -> None:
+    """Persist all results atomically so partial analysis cannot be stored."""
+    if database_path:
+        database.set_db_path(database_path)
+    database.init_db()
+    database.store_analysis(analysis.events, analysis.alerts, analysis.summary)
 
-    if args.export != "none":
-        output_dir = database.resolve_path(
-            args.output or os.environ.get("REPORTS_DIR", "reports")
+
+def _write_reports(
+    analysis: AnalysisResult, args: argparse.Namespace, color: bool
+) -> None:
+    """Generate requested report formats and print paths according to mode."""
+    output_dir = database.resolve_path(
+        args.output or os.environ.get("REPORTS_DIR", "reports")
+    )
+    basename = datetime.now().strftime("report_%Y%m%d_%H%M%S")
+    formats = ("html", "json") if args.export == "both" else (args.export,)
+    written = [
+        report_generator.generate_report(
+            analysis.summary,
+            analysis.alerts,
+            output_dir=str(output_dir),
+            fmt=fmt,
+            basename=basename,
         )
-        basename = datetime.now().strftime("report_%Y%m%d_%H%M%S")
-        formats = ("html", "json") if args.export == "both" else (args.export,)
-        written = []
-        for fmt in formats:
-            written.append(
-                report_generator.generate_report(
-                    summary, alerts, output_dir=str(output_dir), fmt=fmt,
-                    basename=basename,
-                )
-            )
-        if args.quiet:
-            for path in written:
-                print(path)
-        else:
-            _print_report_paths(written, color)
+        for fmt in formats
+    ]
+    if args.quiet:
+        for path in written:
+            print(path)
+    else:
+        _print_report_paths(written, color)
 
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the standalone log-analysis command."""
+    args = build_arg_parser().parse_args(argv)
+    color = color_enabled() if args.color is None else args.color
+    loaded, events, failures = _load_log_files(args.log)
+    for failure in failures:
+        print(f"[error] cannot read log file: {failure}", file=sys.stderr)
+    if failures and not loaded:
+        return 1
+
+    analysis = _analyze_logs(loaded, events, args)
+    if not args.no_save:
+        _persist_analysis(analysis, args.db)
+    if not args.quiet:
+        _print_summary(analysis, args.top, color)
+    if args.export != "none":
+        _write_reports(analysis, args, color)
     return 0
 
 

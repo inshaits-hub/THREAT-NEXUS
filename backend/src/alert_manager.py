@@ -14,14 +14,13 @@ presentation-ready alerts:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Dict, Iterable, List, Tuple
 
 try:  # package import
     from .log_parser import parse_timestamp
 except ImportError:  # script import (``python src/main.py``)
     from log_parser import parse_timestamp
-
 
 SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 BADGE_COLORS = {
@@ -57,6 +56,19 @@ TITLES = {
 }
 
 
+__all__ = [
+    "BADGE_COLORS",
+    "DEDUPE_WINDOW_SECONDS",
+    "SEVERITY_ALIASES",
+    "SEVERITY_RANK",
+    "badge_for",
+    "normalize_severity",
+    "process_alerts",
+    "severity_counts",
+    "title_for",
+]
+
+
 def normalize_severity(value=None, risk_score=None) -> str:
     """Canonical severity for a threat (aliases resolved, score-derived fallback)."""
     if isinstance(value, str) and value.strip():
@@ -89,23 +101,22 @@ def title_for(threat_type) -> str:
     )
 
 
-def severity_counts(alerts: Iterable[Dict]) -> Dict[str, int]:
+def severity_counts(alerts: Iterable[dict]) -> dict[str, int]:
     """Count alerts by normalized severity."""
     counts = {name: 0 for name in SEVERITY_RANK}
     for alert in alerts or []:
-        severity = normalize_severity(
-            alert.get("severity"), alert.get("risk_score")
-        )
+        severity = normalize_severity(alert.get("severity"), alert.get("risk_score"))
         counts[severity] += 1
     return counts
 
 
-def _build_alert(item: Dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> Dict:
+def _build_alert(item: dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> dict:
     # Imported here because copilot imports alert_manager (circular import).
     try:
-        from .copilot import generate_copilot_output  # pylint: disable=import-outside-toplevel
+        from .copilot import generate_copilot_output
     except ImportError:
-        from copilot import generate_copilot_output  # pylint: disable=import-outside-toplevel
+        from copilot import generate_copilot_output
+
     severity = item["severity"]
     badge = BADGE_COLORS[severity]
     title = title_for(item["type"])
@@ -164,21 +175,21 @@ def _build_alert(item: Dict, dedupe_window: int = DEDUPE_WINDOW_SECONDS) -> Dict
 
 
 def process_alerts(
-    raw_threats: Iterable[Dict], dedupe_window: int = DEDUPE_WINDOW_SECONDS
-) -> List[Dict]:
+    raw_threats: Iterable[dict], dedupe_window: int = DEDUPE_WINDOW_SECONDS
+) -> list[dict]:
     """Categorize, deduplicate and badge raw threat records."""
-    groups: Dict[Tuple[str, str], List[Dict]] = {}
+    groups: dict[tuple[str, str], list[dict]] = {}
     for threat in raw_threats or []:
-        severity = normalize_severity(
-            threat.get("severity"), threat.get("risk_score")
-        )
+        severity = normalize_severity(threat.get("severity"), threat.get("risk_score"))
         try:
             risk_score = max(0, min(100, int(threat.get("risk_score") or 0)))
         except (TypeError, ValueError):
             risk_score = 0
         moment = parse_timestamp(threat.get("timestamp"))
         try:
-            attempts = max(1, int(threat.get("attempts") or threat.get("occurrences") or 1))
+            attempts = max(
+                1, int(threat.get("attempts") or threat.get("occurrences") or 1)
+            )
         except (TypeError, ValueError):
             attempts = 1
         item = {
@@ -197,7 +208,7 @@ def process_alerts(
         }
         groups.setdefault((item["ip"], item["type"]), []).append(item)
 
-    alerts: List[Dict] = []
+    alerts: list[dict] = []
     for items in groups.values():
         items.sort(
             key=lambda entry: (
@@ -207,13 +218,12 @@ def process_alerts(
             )
         )
         current = items[0]
-        pending: List[Dict] = []
+        pending: list[dict] = []
         for item in items[1:]:
             mergeable = (
                 current["_last"] is not None
                 and item["_dt"] is not None
-                and (item["_dt"] - current["_last"]).total_seconds()
-                <= dedupe_window
+                and (item["_dt"] - current["_last"]).total_seconds() <= dedupe_window
             )
             if mergeable:
                 current["occurrences"] += item["occurrences"]

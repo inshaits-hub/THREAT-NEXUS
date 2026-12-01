@@ -61,23 +61,27 @@
   buildBadge();
   setStatus(false);
 
-  var socket = window.io(apiOrigin());
+  window.LogAnalyzer.auth.ensureSession().then(function () {
+    var socket = window.io(apiOrigin(), { withCredentials: true });
 
-  socket.on("connect", function () {
-    setStatus(true);
-  });
+    socket.on("connect", function () {
+      setStatus(true);
+    });
 
-  socket.on("disconnect", function () {
+    socket.on("disconnect", function () {
+      setStatus(false);
+    });
+
+    socket.on("connect_error", function () {
+      setStatus(false);
+    });
+
+    socket.on("threat_alert", function (alert) {
+      window.dispatchEvent(new CustomEvent("threat-alert", { detail: alert }));
+    });
+
+    window.LogAnalyzer.live = { socket: socket };
+  }).catch(function () {
     setStatus(false);
   });
-
-  socket.on("connect_error", function () {
-    setStatus(false);
-  });
-
-  socket.on("threat_alert", function (alert) {
-    window.dispatchEvent(new CustomEvent("threat-alert", { detail: alert }));
-  });
-
-  window.LogAnalyzer.live = { socket: socket };
 })();

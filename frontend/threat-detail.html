@@ -47,6 +47,16 @@
                 <option value="LOW">Low</option>
               </select>
             </div>
+            <div class="field w-full sm:w-auto sm:min-w-[152px]">
+              <label class="field-label" for="detail-filter-status">Status</label>
+              <select class="select !h-[32px] !text-[12.5px]" id="detail-filter-status">
+                <option value="">All statuses</option>
+                <option value="OPEN">Open</option>
+                <option value="INVESTIGATING">Investigating</option>
+                <option value="RESOLVED">Resolved</option>
+                <option value="FALSE_POSITIVE">False positive</option>
+              </select>
+            </div>
             <div class="ml-auto pb-1 text-[12.5px] text-secondary mono" id="detail-count-text">-</div>
           </div>
         </div>
@@ -87,6 +97,7 @@
           <div class="flex items-center gap-2.5 min-w-0">
             <span class="sev-dot" aria-hidden="true" id="detail-severity-dot"></span>
             <span class="text-[11px] font-semibold uppercase tracking-[0.04em]" id="detail-severity-label"></span>
+            <span id="detail-status-pill"></span>
           </div>
           <button class="btn btn-icon" aria-label="Close panel" id="detail-close-button" title="Close panel"
             type="button">
@@ -144,6 +155,45 @@
         <div id="detail-risk-factors" class="mt-6">
         </div>
 
+        <div class="px-5 pb-5 hidden" id="detail-host-section">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-[12.5px] font-semibold text-on-surface">Related alerts from this IP</h3>
+            <span class="text-[11.5px] text-secondary mono" id="detail-host-count"></span>
+          </div>
+          <div class="space-y-1.5" id="detail-host-list"></div>
+        </div>
+
+        <div class="px-5 pb-5 hidden" id="detail-triage-section">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-[12.5px] font-semibold text-on-surface">Analyst triage</h3>
+            <span class="text-[11.5px] text-secondary mono" id="detail-triage-updated"></span>
+          </div>
+          <div class="space-y-2.5">
+            <div class="field">
+              <label class="field-label" for="detail-triage-status">Status</label>
+              <select class="select !h-[34px] !text-[12.5px]" id="detail-triage-status">
+                <option value="OPEN">Open</option>
+                <option value="INVESTIGATING">Investigating</option>
+                <option value="RESOLVED">Resolved</option>
+                <option value="FALSE_POSITIVE">False positive</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="detail-triage-notes">Investigation notes</label>
+              <textarea
+                class="w-full rounded-lg border border-outline-variant bg-white px-3 py-2 text-[12.5px] text-on-surface focus:outline-none focus:border-primary"
+                id="detail-triage-notes" rows="2" maxlength="1000"
+                placeholder="Document findings or why this IP was cleared..."></textarea>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[12px] text-secondary" id="detail-triage-feedback"></span>
+              <button class="btn btn-sm btn-secondary shrink-0" id="detail-triage-save" type="button">
+                <span>Save triage</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div class="px-5 pb-5 hidden" id="detail-log-lines-section">
           <div class="flex items-center justify-between mb-2">
             <h3 class="text-[12.5px] font-semibold text-on-surface" id="detail-log-lines-title">Matching log lines</h3>
@@ -157,7 +207,27 @@
             <span class="material-symbols-outlined" data-icon="arrow_forward">arrow_forward</span>
           </a>
         </div>
-
+        <div class="px-5 pb-5 hidden" id="detail-copilot-section">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-[12.5px] font-semibold text-on-surface">Copilot</h3>
+            <span class="text-[11.5px] text-secondary mono">recommendations only</span>
+          </div>
+          <p class="text-[12.5px] text-sev-critical-text hidden" id="detail-copilot-error"></p>
+          <p class="text-[12.5px] leading-relaxed mb-3" id="detail-copilot-explanation"></p>
+          <div class="rounded-lg border border-outline-variant bg-surface-container-low px-3 py-2 text-[12px] text-secondary space-y-1 mb-3 hidden" id="detail-copilot-warnings"></div>
+          <ul class="text-[12.5px] list-disc pl-5 space-y-1 mb-3" id="detail-copilot-steps"></ul>
+          <div class="hidden" id="detail-copilot-commands-wrap">
+            <div class="flex items-center justify-between mb-1.5">
+              <span class="text-[11.5px] font-medium text-secondary">Recommended commands</span>
+              <button class="btn btn-sm btn-ghost !px-2 !py-0.5 !text-[11.5px]" id="detail-copilot-copy-button" type="button">
+                <span class="material-symbols-outlined" data-icon="content_copy">content_copy</span>
+                <span>Copy</span>
+              </button>
+            </div>
+            <div class="bg-surface-container rounded-lg border border-outline-variant p-3 mono text-[12px] space-y-1.5 overflow-x-auto custom-scroll whitespace-pre" id="detail-copilot-commands"></div>
+          </div>
+          <p class="text-[11.5px] text-secondary mt-2" id="detail-copilot-note"></p>
+        </div>
         <div class="card-foot hidden" id="detail-footer">
           <button class="btn btn-secondary flex-1" id="detail-copy-button" type="button">
             <span class="material-symbols-outlined" data-icon="content_copy">content_copy</span>
@@ -176,6 +246,7 @@
   <script src="js/core/dom.js"></script>
   <script src="js/core/format.js"></script>
   <script src="js/ui/severity.js"></script>
+  <script src="js/services/auth.js"></script>
   <script src="js/services/http-client.js"></script>
   <script src="js/services/mock-data.js"></script>
   <script src="js/services/report-builder.js"></script>

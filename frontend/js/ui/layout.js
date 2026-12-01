@@ -105,8 +105,9 @@
     '<span class="material-symbols-outlined" data-icon="add">add</span>' +
     "<span>Upload log</span>" +
     "</button>" +
-    '<div class="w-7 h-7 rounded-lg bg-rail text-white flex items-center justify-center ' +
-    'text-[10px] font-semibold select-none" title="Operator profile">OP</div>' +
+    '<span class="text-[12px] text-secondary hidden sm:inline" id="app-user-label" hidden></span>' +
+    '<span class="text-[11px] text-sev-critical-text" id="app-auth-error" role="status"></span>' +
+    '<button class="btn btn-secondary btn-sm" id="app-logout" type="button" hidden>Sign out</button>' +
     "</div>" +
     "</header>";
 
@@ -187,6 +188,28 @@
     if (!button || dataPage === "upload") {
       return;
     }
+
+    function setUser(user) {
+      var label = document.getElementById("app-user-label");
+      var uploadLinks = document.querySelectorAll(
+        '#app-rail-nav a[href="upload.html"], #app-topbar-tabs a[href="upload.html"]'
+      );
+      if (label) {
+        label.textContent = user ? user.username + " (" + user.role + ")" : "";
+        label.hidden = !user;
+      }
+      Array.prototype.forEach.call(uploadLinks, function (link) {
+        link.hidden = Boolean(user && user.role === "analyst");
+      });
+      var uploadButton = document.getElementById("app-upload-button");
+      if (uploadButton) {
+        uploadButton.hidden = Boolean(user && user.role === "analyst");
+      }
+      var logoutButton = document.getElementById("app-logout");
+      if (logoutButton) {
+        logoutButton.hidden = !user;
+      }
+    }
     button.addEventListener("click", function () {
       window.location.href = "upload.html";
     });
@@ -258,7 +281,8 @@
 
   window.LogAnalyzer.ui.layout = {
     render: render,
-    updateStatus: updateStatus
+    updateStatus: updateStatus,
+    setUser: setUser
   };
 
   render();

@@ -8,11 +8,37 @@
   var BASE_URL = window.LogAnalyzer.config.BASE_URL;
 
   function request(path, options) {
-    return fetch(BASE_URL + path, options).then(function (response) {
-      if (!response.ok) {
-        throw new Error("Request to " + path + " failed with HTTP status " + response.status);
+    options = options || {};
+    var method = String(options.method || "GET").toUpperCase();
+    var send = function (csrfToken) {
+      var requestOptions = Object.assign({}, options, {
+        credentials: "include"
+      });
+      var headers = new Headers(options.headers || {});
+      if (csrfToken) {
+        headers.set("X-CSRF-Token", csrfToken);
       }
-      return response.json();
+      requestOptions.headers = headers;
+      return fetch(BASE_URL + path, requestOptions).then(function (response) {
+        if (response.status === 401 && window.LogAnalyzer.auth) {
+          window.LogAnalyzer.auth.redirectToLogin();
+        }
+        if (!response.ok) {
+          throw new Error("Request to " + path + " failed with HTTP status " + response.status);
+        }
+        return response.json();
+      });
+    };
+
+    if (window.LogAnalyzer.config.USE_MOCK || !window.LogAnalyzer.auth) {
+      return send(null);
+    }
+
+    return window.LogAnalyzer.auth.ensureSession().then(function () {
+      if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+        return send(null);
+      }
+      return window.LogAnalyzer.auth.getCsrfToken().then(send);
     });
   }
 

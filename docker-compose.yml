@@ -37,7 +37,20 @@ services:
       HONEYPOT_IPS: "${HONEYPOT_IPS:-}"
       MAX_UPLOAD_MB: "16"
       FLASK_ENV: production
+<<<<<<< Updated upstream
       SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in .env - see .env.example}"
+=======
+<<<<<<< Updated upstream
+      SECRET_KEY: "${SECRET_KEY:-change-me-in-production}"
+=======
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in .env - see .env.example}"
+      RATELIMIT_STORAGE_URI: redis://redis:6379/0
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}"
+    depends_on:
+      redis:
+        condition: service_healthy
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
     volumes:
       - db-data:/app/instance
       - reports-data:/app/reports
@@ -95,6 +108,17 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: threat-nexus-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     restart: unless-stopped
 
 volumes:

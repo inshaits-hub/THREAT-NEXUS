@@ -51,6 +51,21 @@
  *   The browser's fetch() does not expose that header cross-origin, so the
  *   frontend names the downloaded file itself. Invalid format -> 400 JSON
  *   {status, message}.
+ *
+ * GET /copilot/<threat_id>
+ *   Returns {threat_id, analysis, explanation, playbook} where playbook has
+ *   {steps, commands, warnings, note}. Commands are review-only strings.
+ *
+ * PATCH /threats/<threat_id>
+ *   Body: {status?, notes?}. Updates analyst triage status
+ *   (OPEN | INVESTIGATING | RESOLVED | FALSE_POSITIVE) and/or notes.
+ *
+ * GET /copilot/blocklist?severity=&format=json|ufw
+ *   Builds a deduplicated, review-only UFW blocklist across active threats
+ *   (excludes RESOLVED and FALSE_POSITIVE).
+ *
+ * GET /hosts/<ip>
+ *   Aggregated threats, triage counts, and Copilot commands for one IP.
  */
 (function () {
   window.LogAnalyzer = window.LogAnalyzer || {};
@@ -75,6 +90,46 @@
   function getEvents(params) {
     return config.USE_MOCK ? mockApi.getEvents(params) : http.request("/events" + http.buildQueryString(params));
   }
+  function getCopilot(id) {
+    return config.USE_MOCK ? mockApi.getCopilot(id) : http.request("/copilot/" + encodeURIComponent(id));
+  }
+
+  function updateThreatTriage(id, payload) {
+    if (config.USE_MOCK) {
+      return mockApi.updateThreatTriage(id, payload);
+    }
+    return http.request("/threats/" + encodeURIComponent(id), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {})
+    });
+  }
+
+  function getCopilotBlocklist(params) {
+    return config.USE_MOCK
+      ? mockApi.getCopilotBlocklist(params)
+      : http.request("/copilot/blocklist" + http.buildQueryString(params));
+  }
+
+  function downloadCopilotBlocklist(params) {
+    if (config.USE_MOCK) {
+      return mockApi.downloadCopilotBlocklist(params);
+    }
+    var query = Object.assign({}, params || {}, { format: "ufw" });
+    var filename = "threatnexus_blocklist_" + download.formatFileStamp(new Date()) + ".sh";
+    return fetch(http.BASE_URL + "/copilot/blocklist" + http.buildQueryString(query)).then(function (response) {
+      if (!response.ok) {
+        throw new Error("Request to /copilot/blocklist failed with HTTP status " + response.status);
+      }
+      return response.blob().then(function (blob) {
+        download.triggerBlobDownload(blob, filename);
+      });
+    });
+  }
+
+  function getHostSummary(ip) {
+    return config.USE_MOCK ? mockApi.getHostSummary(ip) : http.request("/hosts/" + encodeURIComponent(ip));
+  }
 
   // The real upload deliberately uses XMLHttpRequest instead of fetch():
   // fetch() has no upload progress events, so options.onProgress (which
@@ -90,9 +145,14 @@
     var formData = new FormData();
     formData.append("file", file);
 
-    return new Promise(function (resolve, reject) {
+    return window.LogAnalyzer.auth.ensureSession().then(function () {
+      return window.LogAnalyzer.auth.getCsrfToken();
+    }).then(function (csrfToken) {
+      return new Promise(function (resolve, reject) {
       var xhr = new XMLHttpRequest();
       xhr.open("POST", http.BASE_URL + "/upload");
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("X-CSRF-Token", csrfToken);
 
       xhr.upload.addEventListener("progress", function (event) {
         if (!event.lengthComputable || typeof options.onProgress !== "function") {
@@ -112,6 +172,9 @@
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(body);
           return;
+        }
+        if (xhr.status === 401) {
+          window.LogAnalyzer.auth.redirectToLogin();
         }
 
         var message = "Request to /upload failed with HTTP status " + xhr.status;
@@ -147,6 +210,7 @@
       }
 
       xhr.send(formData);
+      });
     });
   }
 
@@ -158,7 +222,14 @@
     var fileStamp = download.formatFileStamp(new Date());
     var filename = "report_" + fileStamp + "." + format;
 
-    return fetch(http.BASE_URL + "/export/report?format=" + encodeURIComponent(format)).then(function (response) {
+    return window.LogAnalyzer.auth.ensureSession().then(function () {
+      return fetch(http.BASE_URL + "/export/report?format=" + encodeURIComponent(format), {
+        credentials: "include"
+      });
+    }).then(function (response) {
+      if (response.status === 401) {
+        window.LogAnalyzer.auth.redirectToLogin();
+      }
       if (!response.ok) {
         return response
           .json()
@@ -186,6 +257,11 @@
     getStats: getStats,
     getThreats: getThreats,
     getEvents: getEvents,
+    getCopilot: getCopilot,
+    updateThreatTriage: updateThreatTriage,
+    getCopilotBlocklist: getCopilotBlocklist,
+    downloadCopilotBlocklist: downloadCopilotBlocklist,
+    getHostSummary: getHostSummary,
     uploadLogFile: uploadLogFile,
     exportReport: exportReport
   };

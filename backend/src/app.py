@@ -1,136 +1,193 @@
-"""Flask REST API controller.
+"""Flask application factory and security integration.
 
-Endpoints (base URL ``http://localhost:5000``):
-
-==========================  ==============================================
-``GET  /api/v1/summary``    metric counters for the dashboard
-``POST /api/v1/upload``     ingest a ``.log``/``.txt`` file and analyze it
-``GET  /api/v1/threats``    stored alerts, filterable by ``ip``/``severity``
-``GET  /api/v1/export/report``  downloadable HTML/JSON report from ``reports/``
-==========================  ==============================================
-
-Real-time: every threat saved by ``/api/v1/upload`` is also pushed to
-connected dashboards as a Socket.IO ``threat_alert`` event.
-
-Core analysis stays in the pure modules; this file only orchestrates them.
+The route handlers live in :mod:`api_routes`; this module configures shared
+services, browser security, decoys, and authenticated Socket.IO delivery.
 """
 
 from __future__ import annotations
 
 import atexit
-import json
+import ipaddress
 import logging
 import os
 import sys
-import uuid
-from datetime import datetime
+import threading
+from collections.abc import Callable
+from datetime import timedelta
+from functools import partial
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
-from flask import Flask, jsonify, request, send_file
-from flask_socketio import SocketIO
+from flask import Flask, current_app, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from flask_socketio import SocketIO
 
-try:  # package import
+try:
     from . import (
         alert_manager,
-        auth_analyzer,
+        api_routes,
+        auth,
         copilot,
         database,
         honeypot,
-        log_parser,
-        report_generator,
         scoring,
         ssh_decoy,
         threat_detector,
     )
-except ImportError:  # script import (``python src/app.py``)
-    import alert_manager
-    import auth_analyzer
-    import copilot
-    import database
-    import honeypot
-    import log_parser
-    import report_generator
-    import scoring
-    import ssh_decoy
-    import threat_detector
+except ImportError:  # pragma: no cover - script-style import
+    BACKEND_PATH = str(Path(__file__).resolve().parent.parent)
+    if BACKEND_PATH not in sys.path:
+        sys.path.insert(0, BACKEND_PATH)
+    from src import (
+        alert_manager,
+        api_routes,
+        auth,
+        copilot,
+        database,
+        honeypot,
+        scoring,
+        ssh_decoy,
+        threat_detector,
+    )
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_EXTENSIONS = {".log", ".txt"}
-EXPORT_FORMATS = {"html", "json"}
-SEVERITY_QUERY_VALUES = set(alert_manager.SEVERITY_RANK) | set(
-    alert_manager.SEVERITY_ALIASES
+DEFAULT_CORS_ORIGINS = (
+    "http://localhost:3000,http://127.0.0.1:3000,"
+    "http://localhost:5000,http://127.0.0.1:5000"
 )
-
-# Real-time channel. "threading" mode needs no extra server library and works
-# on Windows, with the Flask dev server and with gunicorn's gthread worker.
-# CORS defaults to open because the dashboard and API can live on different
-# origins; set SOCKETIO_ALLOWED_ORIGINS to restrict it.
-socketio = SocketIO(
-    cors_allowed_origins=os.environ.get("SOCKETIO_ALLOWED_ORIGINS") or "*",
-    async_mode="threading",
-)
-
-
-def _error(message: str, status: int, **extra):
-    payload = {"status": "error", "message": message}
-    payload.update(extra)
-    return jsonify(payload), status
-
-
-def _decay_lambda() -> float:
-    """λ for score decay; env ``RISK_DECAY_LAMBDA`` overrides the default."""
-    try:
-        value = float(os.environ.get("RISK_DECAY_LAMBDA", scoring.DEFAULT_LAMBDA))
-    except (TypeError, ValueError):
-        return scoring.DEFAULT_LAMBDA
-    return max(0.0, value)
-
-
+CORS_METHODS = ("GET", "POST", "PATCH", "OPTIONS")
+CORS_HEADERS = ("Content-Type", "X-CSRF-Token")
 INSECURE_SECRET_KEYS = {"", "dev-secret", "change-me-in-production"}
 
+socketio = SocketIO(async_mode="threading")
 
-def create_app(db_path=None, reports_dir=None) -> Flask:
-    """Create and configure the Flask application."""
-    app = Flask(__name__)  # pylint: disable=redefined-outer-name
-    secret = os.environ.get("SECRET_KEY", "dev-secret")
+
+def _normalize_origin(origin: str) -> str:
+    """Return a canonical HTTP(S) origin or reject malformed configuration."""
+    if not origin or origin != origin.strip() or origin.lower() in {"null", "*"}:
+        raise ValueError("CORS origins must be explicit HTTP(S) origins.")
+    try:
+        parsed = urlsplit(origin)
+        hostname = parsed.hostname
+        origin_port = parsed.port
+    except ValueError as exc:
+        raise ValueError("CORS origin contains an invalid host or port.") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not hostname:
+        raise ValueError("CORS origins must contain only scheme, host, and port.")
     if (
-        os.environ.get("FLASK_ENV") == "production"
-        and secret.strip() in INSECURE_SECRET_KEYS
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("CORS origins must contain only scheme, host, and port.")
+
+    hostname = hostname.rstrip(".").lower()
+    try:
+        hostname = hostname.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("CORS origin contains an invalid hostname.") from exc
+    if not hostname:
+        raise ValueError("CORS origin contains an invalid hostname.")
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError as exc:
+        labels = hostname.split(".")
+        if len(hostname) > 253 or any(
+            not label
+            or len(label) > 63
+            or label.startswith("-")
+            or label.endswith("-")
+            or not all(character.isalnum() or character == "-" for character in label)
+            for label in labels
+        ):
+            raise ValueError("CORS origin contains an invalid hostname.") from exc
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    default_port = 80 if parsed.scheme.lower() == "http" else 443
+    port_suffix = (
+        f":{origin_port}"
+        if origin_port is not None and origin_port != default_port
+        else ""
+    )
+    return f"{parsed.scheme.lower()}://{hostname}{port_suffix}"
+
+
+def _configured_origins() -> list[str]:
+    """Normalize and deduplicate configured browser origins."""
+    configured = os.environ.get("CORS_ALLOWED_ORIGINS", DEFAULT_CORS_ORIGINS)
+    origins = []
+    for candidate in configured.split(","):
+        candidate = candidate.strip()
+        if candidate:
+            normalized = _normalize_origin(candidate)
+            if normalized not in origins:
+                origins.append(normalized)
+    return origins
+
+
+def _production_storage_uri() -> str:
+    """Require shared rate-limit storage when running in production."""
+    storage_uri = os.environ.get("RATELIMIT_STORAGE_URI", "memory://").strip()
+    if os.environ.get("FLASK_ENV") == "production" and not storage_uri.startswith(
+        ("redis://", "rediss://")
     ):
         raise RuntimeError(
-            "SECRET_KEY must be set to a real value when FLASK_ENV=production"
+            "RATELIMIT_STORAGE_URI must use Redis in production; "
+            "memory:// is only suitable for development and tests."
         )
-    app.config.update(
+    return storage_uri
+
+
+def _configure_application(application: Flask) -> None:
+    """Validate environment-backed settings and configure Flask security."""
+    secret = os.environ.get("SECRET_KEY", "dev-secret")
+    production = os.environ.get("FLASK_ENV") == "production"
+    if production and (
+        secret.strip() in INSECURE_SECRET_KEYS or len(secret.encode("utf-8")) < 32
+    ):
+        raise RuntimeError(
+            "SECRET_KEY must contain at least 32 bytes of non-placeholder "
+            "entropy when FLASK_ENV=production"
+        )
+
+    application.config.update(
         SECRET_KEY=secret,
         MAX_CONTENT_LENGTH=int(os.environ.get("MAX_UPLOAD_MB", "16")) * 1024 * 1024,
         THRESHOLD=int(os.environ.get("ANALYSIS_THRESHOLD", "5")),
-        # Hourly decay of risk scores (default: 24h half-life); 0 disables decay.
         RISK_DECAY_LAMBDA=threat_detector.validate_decay_lambda(
             os.environ.get("RISK_DECAY_LAMBDA") or threat_detector.DEFAULT_DECAY_LAMBDA
         ),
         HONEYPOT_IPS=threat_detector.parse_honeypot_ips(
             os.environ.get("HONEYPOT_IPS", "")
         ),
+        CORS_ALLOWED_ORIGINS=_configured_origins(),
+        RATELIMIT_STORAGE_URI=_production_storage_uri(),
+        SESSION_COOKIE_NAME="threatnexus_session",
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SECURE=production,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_IDLE_TIMEOUT_SECONDS=auth.IDLE_TIMEOUT_SECONDS,
+        SESSION_ABSOLUTE_TIMEOUT_SECONDS=auth.ABSOLUTE_TIMEOUT_SECONDS,
+        PERMANENT_SESSION_LIFETIME=timedelta(seconds=auth.IDLE_TIMEOUT_SECONDS),
         JSON_SORT_KEYS=False,
     )
 
-    # ------------------------------------------------------ Rate limiting
-    # IP-based limits protect expensive endpoints from request flooding.
-    # Use shared storage (e.g. Redis) for multi-worker production deployments.
-    limiter = Limiter(
-        key_func=get_remote_address,
-        storage_uri=os.environ.get("RATELIMIT_STORAGE_URI", "memory://"),
-        default_limits=[],
-        headers_enabled=True,
-    )
-    limiter.init_app(app)
 
+def _configure_storage(
+    application: Flask,
+    db_path: str | os.PathLike[str] | None,
+    reports_dir: str | os.PathLike[str] | None,
+) -> None:
+    """Initialize persistence and retain the resolved report directory."""
     if db_path is not None:
         database.set_db_path(db_path)
     database.init_db()
+    application.session_interface = auth.SQLiteSessionInterface()
 
     reports_path = (
         Path(reports_dir)
@@ -138,314 +195,191 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
         else database.resolve_path(os.environ.get("REPORTS_DIR", "reports"))
     )
     reports_path.mkdir(parents=True, exist_ok=True)
+    application.extensions["reports_path"] = reports_path
 
-    # ------------------------------------------------------------- Socket.IO
-    # Single module-level instance (shared by the app factory and tests);
-    # create_app attaches it below with init_app. Every new alert becomes a
-    # 'threat_alert' event.
-    app.extensions["socketio"] = socketio
 
-    def _emit_threat(threat: dict) -> None:
-        """Stream one alert with its explainable score + copilot summary."""
-        if socketio is None:
-            return
-        try:
-            attempts = max(
-                1, int(threat.get("attempts") or threat.get("occurrences") or 1)
-            )
-        except (TypeError, ValueError):
-            attempts = 1
-        factors = scoring.score_factors(
-            attempts=attempts,
-            severity=alert_manager.normalize_severity(
-                threat.get("severity"), threat.get("risk_score")
-            ),
-            honeypot=str(threat.get("type")) == "HONEYPOT_HIT",
-            timestamp=threat.get("timestamp"),
-            lam=_decay_lambda(),
+def _configure_limiter(application: Flask) -> Limiter:
+    """Attach the configured request limiter to the Flask application."""
+    limiter = Limiter(
+        key_func=get_remote_address,
+        storage_uri=application.config["RATELIMIT_STORAGE_URI"],
+        default_limits=[],
+        headers_enabled=True,
+    )
+    limiter.init_app(application)
+    return limiter
+
+
+def _disconnect_session_sockets(fingerprint: str) -> None:
+    """Disconnect every live socket associated with one server-side session."""
+    registry = current_app.extensions["auth_sockets"]
+    with registry["lock"]:
+        socket_ids = list(registry["sessions"].pop(fingerprint, set()))
+    server = socketio.server
+    if server is not None:
+        for socket_id in socket_ids:
+            server.disconnect(socket_id, namespace="/")
+
+
+@socketio.on("connect")
+def _authenticate_socket(_auth_payload: Any = None) -> bool | None:
+    """Accept Socket.IO connections only for authenticated sessions."""
+    _ = _auth_payload
+    if auth.current_user() is None:
+        logger.warning("socket_connection_denied")
+        return False
+    fingerprint = auth.session_fingerprint()
+    registry = current_app.extensions["auth_sockets"]
+    with registry["lock"]:
+        registry["sessions"].setdefault(fingerprint, set()).add(request.sid)
+    return None
+
+
+@socketio.on("disconnect")
+def _remove_socket() -> None:
+    """Remove a disconnected socket from its session registry entry."""
+    fingerprint = auth.session_fingerprint()
+    registry = current_app.extensions["auth_sockets"]
+    with registry["lock"]:
+        socket_ids = registry["sessions"].get(fingerprint)
+        if socket_ids is not None:
+            socket_ids.discard(request.sid)
+            if not socket_ids:
+                registry["sessions"].pop(fingerprint, None)
+
+
+def _configure_socketio(application: Flask) -> None:
+    """Attach authenticated Socket.IO support to the Flask application."""
+    application.extensions["auth_sockets"] = {
+        "lock": threading.RLock(),
+        "sessions": {},
+    }
+    application.extensions["socketio"] = socketio
+    application.extensions["disconnect_session_sockets"] = _disconnect_session_sockets
+    socketio.init_app(
+        application,
+        cors_allowed_origins=application.config["CORS_ALLOWED_ORIGINS"],
+        manage_session=False,
+    )
+
+
+def _configure_security_headers(application: Flask) -> None:
+    """Apply CORS, cache and browser security headers to each response."""
+
+    @application.after_request
+    def apply_security_headers(response):
+        origin = request.headers.get("Origin")
+        if request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+            if origin:
+                response.vary.add("Origin")
+                try:
+                    allowed_origin = _normalize_origin(origin)
+                except ValueError:
+                    allowed_origin = None
+                if allowed_origin in application.config["CORS_ALLOWED_ORIGINS"]:
+                    response.headers["Access-Control-Allow-Origin"] = allowed_origin
+                    response.headers["Access-Control-Allow-Credentials"] = "true"
+                    response.headers["Access-Control-Allow-Methods"] = ", ".join(
+                        CORS_METHODS
+                    )
+                    response.headers["Access-Control-Allow-Headers"] = ", ".join(
+                        CORS_HEADERS
+                    )
+                    response.headers["Access-Control-Max-Age"] = "600"
+
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=()"
         )
-        payload = dict(threat)
-        payload["score"] = factors["score"]
-        payload["decayed_score"] = factors["decayed_score"]
-        payload["score_factors"] = factors
-        payload["copilot"] = {
-            "explanation": copilot.explain(threat),
-            "commands": copilot.remediate(threat)["commands"],
-        }
-        socketio.emit("threat_alert", payload)
-
-    # The decoy blueprint looks this up per request (spec 4.4).
-    app.extensions["threat_notifier"] = _emit_threat
-    # Attach the real-time layer to this app.
-    socketio.init_app(app)
-
-    # ------------------------------------------------------------------ CORS
-    @app.after_request
-    def add_cors_headers(response):
-        response.headers["Access-Control-Allow-Origin"] = "*"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
-        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'unsafe-inline'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
+        if request.is_secure:
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
         return response
 
-    # ------------------------------------------------------ honeypot decoys
-    # Isolated blueprint: 10 decoy routes (12 paths incl. slash variants).
-    # Path sets are disjoint from the real routes below; tests enforce it.
-    app.register_blueprint(honeypot.create_honeypot_blueprint())
 
-    # ---------------------------------------------------------- SSH decoy
-    # Opt-in trap (SSH_DECOY_ENABLED=1): records a hit, never executes.
-    def _ssh_decoy_hit(ip: str, port: int) -> None:  # pylint: disable=redefined-outer-name
+def _emit_threat(application: Flask, threat: dict[str, Any]) -> None:
+    """Stream one alert with its explainable score and Copilot summary."""
+    try:
+        attempts = max(1, int(threat.get("attempts") or threat.get("occurrences") or 1))
+    except (TypeError, ValueError):
+        attempts = 1
+    factors = scoring.score_factors(
+        attempts=attempts,
+        severity=alert_manager.normalize_severity(
+            threat.get("severity"), threat.get("risk_score")
+        ),
+        honeypot=str(threat.get("type")) == "HONEYPOT_HIT",
+        timestamp=threat.get("timestamp"),
+        lam=api_routes.get_decay_lambda(),
+    )
+    payload = dict(threat)
+    payload["score"] = factors["score"]
+    payload["decayed_score"] = factors["decayed_score"]
+    payload["score_factors"] = factors
+    payload["copilot"] = {
+        "explanation": copilot.explain(threat),
+        "commands": copilot.remediate(threat)["commands"],
+    }
+    with application.app_context():
+        registry = application.extensions["auth_sockets"]
+        with registry["lock"]:
+            sessions = {
+                fingerprint: list(socket_ids)
+                for fingerprint, socket_ids in registry["sessions"].items()
+            }
+        for fingerprint, socket_ids in sessions.items():
+            if not auth.active_session(fingerprint):
+                _disconnect_session_sockets(fingerprint)
+                continue
+            for socket_id in socket_ids:
+                socketio.emit("threat_alert", payload, to=socket_id)
+
+
+def _register_decoys(
+    application: Flask, notifier: Callable[[dict[str, Any]], None]
+) -> None:
+    """Register isolated HTTP decoys and start the optional SSH listener."""
+    application.extensions["threat_notifier"] = notifier
+    application.register_blueprint(honeypot.create_honeypot_blueprint())
+
+    def record_ssh_decoy_hit(ip: str, decoy_port: int) -> None:
         honeypot.record_honeypot_hit(
             ip=ip,
-            details=f"TCP connection to SSH decoy port {port} from {ip}",
-            notify=_emit_threat,
+            details=f"TCP connection to SSH decoy port {decoy_port} from {ip}",
+            notify=notifier,
         )
 
-    ssh_listener = ssh_decoy.start_from_env(_ssh_decoy_hit)
-    if ssh_listener is not None:
-        app.extensions["ssh_decoy"] = ssh_listener
-        atexit.register(ssh_listener.stop)
+    listener = ssh_decoy.start_from_env(record_ssh_decoy_hit)
+    if listener is not None:
+        application.extensions["ssh_decoy"] = listener
+        atexit.register(listener.stop)
 
-    # --------------------------------------------------------------- health
-    @app.get("/api/v1/health")
-    def health():
-        return jsonify(
-            {
-                "status": "ok",
-                "service": "cybersecurity-log-analyzer",
-                "database": str(database.get_db_path()),
-                "reports_dir": str(reports_path),
-                "timestamp": datetime.now().isoformat(sep=" ", timespec="seconds"),
-            }
-        )
 
-    # -------------------------------------------------------------- summary
-    @app.get("/api/v1/summary")
-    def summary():
-        return jsonify(database.get_summary())
-
-    # ----------------------------------------------------------------- stats
-    @app.get("/api/v1/stats")
-    def stats():
-        rows = database.get_threats()
-        return jsonify(
-            {
-                "severity_counts": alert_manager.severity_counts(rows),
-                "top_risk_ips": report_generator.build_summary(
-                    threats=rows, counts=database.get_summary()
-                )["top_risk_ips"],
-                "recent_summaries": database.get_previous_summaries(10),
-            }
-        )
-
-    # --------------------------------------------------------------- upload
-    @app.post("/api/v1/upload")
-    @limiter.limit(os.environ.get("UPLOAD_RATE_LIMIT", "30 per minute"))
-    def upload():
-        if "file" not in request.files:
-            return _error('Missing log file: send multipart/form-data with a "file" field.', 400)
-        file = request.files["file"]
-        filename = file.filename or ""
-        if not filename:
-            return _error("Empty filename.", 400)
-        suffix = Path(filename).suffix.lower()
-        if suffix not in ALLOWED_EXTENSIONS:
-            return _error(
-                f"Unsupported file type '{suffix or filename}'. "
-                f"Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
-                400,
-            )
-
-        raw = file.read()
-        if not raw:
-            return _error("Uploaded file is empty.", 400)
-        text = raw.decode("utf-8", errors="replace")
-
-        events = log_parser.parse_text(text)
-        threats = threat_detector.detect_threats(
-            events,
-            threshold=app.config["THRESHOLD"],
-            decay_lambda=app.config["RISK_DECAY_LAMBDA"],
-            honeypot_ips=app.config["HONEYPOT_IPS"],
-        )
-        alerts = alert_manager.process_alerts(threats)
-        analysis = report_generator.build_summary(events, alerts)
-
-        # One transaction: logs, threats and the summary snapshot land together or not at all.
-        conn = database.get_connection()
-        try:
-            database.insert_logs(events, conn=conn)
-            database.insert_threats(alerts, conn=conn)
-            database.save_summary(analysis, conn=conn)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
-        for alert in alerts:
-            _emit_threat(alert)
-
-        auth_stats = auth_analyzer.analyze_authentication(events)
-        riskiest = analysis["top_risk_ips"][0] if analysis["top_risk_ips"] else None
-
-        return (
-            jsonify(
-                {
-                    "status": "success",
-                    "filename": filename,
-                    "parsed_events": len(events),
-                    "threats_detected": len(alerts),
-                    "severity_counts": analysis["severity_counts"],
-                    "high_risk_accounts": [
-                        account["user"] for account in auth_stats["high_risk_accounts"]
-                    ],
-                    "riskiest_ip": riskiest,
-                    "message": (
-                        "No parseable log lines found."
-                        if not events
-                        else f"Analyzed {len(events)} events, {len(alerts)} alerts."
-                    ),
-                }
-            ),
-            200,
-        )
-
-        # -------------------------------------------------------------- threats
-    @app.get("/api/v1/threats")
-    def threats():
-        ip = request.args.get("ip", type=str)
-        severity = request.args.get("severity", type=str)
-        limit = request.args.get("limit", default=None, type=int)
-
-        if severity:
-            token = severity.strip().upper()
-            if token not in SEVERITY_QUERY_VALUES:
-                return _error(
-                    "Invalid severity. Use CRITICAL, HIGH, MED/MEDIUM or LOW.", 400
-                )
-            severity = alert_manager.normalize_severity(token)
-
-        rows = database.get_threats(ip=ip, severity=severity, limit=limit)
-        payload = []
-
-        for row in rows:
-            canonical = alert_manager.normalize_severity(
-                row.get("severity"), row.get("risk_score")
-            )
-
-            try:
-                attempts = max(1, int(row.get("attempts") or 1))
-            except (TypeError, ValueError):
-                attempts = 1
-
-            try:
-                risk_factors = json.loads(row.get("risk_factors") or "[]")
-            except (TypeError, ValueError):
-                risk_factors = []
-
-            factors = scoring.score_factors(
-                attempts=attempts,
-                severity=canonical,
-                honeypot=str(row.get("type")) == "HONEYPOT_HIT",
-                timestamp=row.get("timestamp"),
-                lam=_decay_lambda(),
-            )
-
-            payload.append(
-                {
-                    "id": row.get("id"),
-                    "type": row.get("type"),
-                    "ip": row.get("ip"),
-                    "severity": canonical,
-                    "badge": alert_manager.badge_for(canonical),
-                    "title": alert_manager.title_for(row.get("type")),
-                    "details": row.get("details"),
-                    "path": row.get("path"),
-                    "timestamp": row.get("timestamp"),
-                    "risk_score": row.get("risk_score"),
-                    "risk_factors": risk_factors,
-                    "attempts": attempts,
-                    "score": factors["score"],
-                    "decayed_score": factors["decayed_score"],
-                    "score_factors": factors,
-                }
-            )
-
-        return jsonify(payload)
-
-    # ---------------------------------------------------------------- copilot
-    @app.get("/api/v1/copilot/<int:threat_id>")
-    @limiter.limit(os.environ.get("COPILOT_RATE_LIMIT", "60 per minute"))
-    def threat_playbook(threat_id: int):
-        """Analyze + explain + review-only remediation for one threat."""
-        row = database.get_threat(threat_id)
-        if row is None:
-            return _error(f"Threat {threat_id} not found.", 404)
-        return jsonify({"threat_id": threat_id, **copilot.build_playbook(row)})
-
-    # --------------------------------------------------------------- export
-    @app.get("/api/v1/export/report")
-    @limiter.limit(os.environ.get("REPORT_RATE_LIMIT", "20 per minute"))
-    def export_report():
-        fmt = (request.args.get("format") or "html").strip().lower()
-        if fmt not in EXPORT_FORMATS:
-            return _error("Invalid format. Use ?format=html or ?format=json.", 400)
-
-        threats = database.get_threats()
-        counts = database.get_summary()
-        report_data = report_generator.build_summary(threats=threats, counts=counts)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        basename = f"report_{stamp}_{uuid.uuid4().hex[:6]}"
-        output_path = report_generator.generate_report(
-            report_data,
-            threats,
-            output_dir=str(reports_path),
-            fmt=fmt,
-            basename=basename,
-        )
-        download_name = Path(output_path).name
-        return send_file(
-            output_path,
-            as_attachment=True,
-            download_name=download_name,
-            mimetype="text/html" if fmt == "html" else "application/json",
-        )
-
-    # --------------------------------------------------------------- events
-    @app.get("/api/v1/events")
-    def events():
-        limit = request.args.get("limit", default=200, type=int)
-        ip = request.args.get("ip", type=str)
-        rows = database.get_logs(limit=limit or None, ip=ip)
-        return jsonify({"count": len(rows), "events": rows})
-
-    # ------------------------------------------------------- error handlers
-    @app.errorhandler(404)
-    def not_found(_error_obj):
-        return _error("Endpoint not found.", 404)
-
-    @app.errorhandler(405)
-    def method_not_allowed(_error_obj):
-        return _error("Method not allowed for this endpoint.", 405)
-
-    @app.errorhandler(413)
-    def payload_too_large(_error_obj):
-        limit_mb = app.config["MAX_CONTENT_LENGTH"] // (1024 * 1024)
-        return _error(f"File too large. Maximum upload size is {limit_mb} MB.", 413)
-
-    @app.errorhandler(429)
-    def rate_limit_exceeded(_error_obj):
-        return _error(
-            "Rate limit exceeded. Please slow down and try again later.", 429
-        )
-
-    @app.errorhandler(500)
-    def server_error(_error_obj):
-        return _error("Internal server error.", 500)
-
-    return app
+def create_app(
+    db_path: str | os.PathLike[str] | None = None,
+    reports_dir: str | os.PathLike[str] | None = None,
+) -> Flask:
+    """Create, configure, and return the Flask application."""
+    application = Flask(__name__)
+    _configure_application(application)
+    _configure_storage(application, db_path, reports_dir)
+    limiter = _configure_limiter(application)
+    _configure_socketio(application)
+    _register_decoys(application, partial(_emit_threat, application))
+    _configure_security_headers(application)
+    api_routes.register_routes(application, limiter)
+    api_routes.register_error_handlers(application)
+    return application
 
 
 app = create_app()
@@ -454,10 +388,6 @@ app = create_app()
 if __name__ == "__main__":
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "5000"))
-    # The interactive Werkzeug debugger is a remote-code-execution risk, so
-    # FLASK_ENV=development only takes effect while the API stays on loopback.
-    # Docker/gunicorn never reach this branch; this guard covers
-    # ``HOST=0.0.0.0 python src/app.py`` with a development .env.
     debug = os.environ.get("FLASK_ENV", "development") == "development"
     if debug and host not in {"127.0.0.1", "localhost", "::1"}:
         print(
@@ -466,10 +396,7 @@ if __name__ == "__main__":
             file=sys.stderr,
         )
         debug = False
-    _sio = app.extensions.get("socketio")
-    if _sio is not None:
-        # Dev server with WebSocket support (threading mode + simple-websocket).
-        _sio.run(app, host=host, port=port, debug=debug,
-                 allow_unsafe_werkzeug=True)
+    if socketio is not None:
+        socketio.run(app, host=host, port=port, debug=debug, allow_unsafe_werkzeug=True)
     else:
         app.run(host=host, port=port, debug=debug)

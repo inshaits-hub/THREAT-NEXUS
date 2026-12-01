@@ -25,7 +25,8 @@ BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from src import (  # noqa: E402  (path shim above must run first)
+# pylint: disable=wrong-import-position
+from src import (
     alert_manager,
     auth_analyzer,
     database,
@@ -33,13 +34,15 @@ from src import (  # noqa: E402  (path shim above must run first)
     report_generator,
     threat_detector,
 )
+from src.main import decay_lambda_arg
 
-from src.main import decay_lambda_arg  # noqa: E402
+# pylint: enable=wrong-import-position
 
 DEFAULT_LOG = BACKEND_ROOT / "samples" / "demo.log"
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser for the demo database builder."""
     parser = argparse.ArgumentParser(
         prog="build_demo_db",
         description="Populate a SQLite database from log files for demo/QA use.",
@@ -70,12 +73,18 @@ def build_parser() -> argparse.ArgumentParser:
         # RISK_DECAY_LAMBDA is reported as a clean usage error (exit 2) too.
         default=os.environ.get("RISK_DECAY_LAMBDA")
         or str(threat_detector.DEFAULT_DECAY_LAMBDA),
-        help="Risk score decay per hour (default: ln2/24, a 24h half-life; 0 = no decay).",
+        help=(
+            "Risk score decay per hour (default: ln2/24, a 24h half-life; "
+            "0 = no decay)."
+        ),
     )
     parser.add_argument(
         "--honeypot-ips",
         default=os.environ.get("HONEYPOT_IPS", ""),
-        help="Comma separated honeypot destination IPs; sources targeting them get +20 risk (default: HONEYPOT_IPS or none).",
+        help=(
+            "Comma separated honeypot destination IPs; sources targeting them "
+            "get +20 risk (default: HONEYPOT_IPS or none)."
+        ),
     )
     parser.add_argument(
         "--fresh",
@@ -85,7 +94,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
+    """Parse inputs, analyze logs, and atomically populate a demo database."""
     args = build_parser().parse_args(argv)
 
     events = []
@@ -103,10 +113,13 @@ def main(argv=None) -> int:
         print("[error] no parseable log lines found.", file=sys.stderr)
         return 1
 
-    db_path = Path(args.db) if args.db else database.get_db_path()
-    if args.fresh and db_path.exists():
-        db_path.unlink()
-        print(f"[info] removed existing {db_path}")
+    db_path = database.resolve_path(args.db) if args.db else database.get_db_path()
+    if args.fresh:
+        for suffix in ("-wal", "-shm"):
+            Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+        if db_path.exists():
+            db_path.unlink()
+            print(f"[info] removed existing {db_path}")
 
     if args.db:
         database.set_db_path(db_path)
@@ -122,34 +135,25 @@ def main(argv=None) -> int:
     summary = report_generator.build_summary(events, alerts)
     auth_stats = auth_analyzer.analyze_authentication(events)
 
-    conn = database.get_connection()
-    try:
-        database.insert_logs(events, conn=conn)
-        database.insert_threats(alerts, conn=conn)
-        database.save_summary(summary, conn=conn)
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    database.store_analysis(events, alerts, summary)
 
     severity = summary.get("severity_counts", {})
     riskiest = (summary.get("top_risk_ips") or [{}])[0]
     print(f"  Database           : {db_path}")
     print(f"  Parsed events      : {summary.get('total_events', len(events))}")
     print(
-        "  Threats stored     : {}  (CRITICAL {} | HIGH {} | MEDIUM {} | LOW {})".format(
-            summary.get("total_threats", len(alerts)),
-            severity.get("CRITICAL", 0),
-            severity.get("HIGH", 0),
-            severity.get("MEDIUM", 0),
-            severity.get("LOW", 0),
-        )
+        f"  Threats stored     : {summary.get('total_threats', len(alerts))}  "
+        f"(CRITICAL {severity.get('CRITICAL', 0)} | HIGH {severity.get('HIGH', 0)} | "
+        f"MEDIUM {severity.get('MEDIUM', 0)} | LOW {severity.get('LOW', 0)})"
     )
     if riskiest.get("ip"):
-        print(f"  Riskiest IP        : {riskiest['ip']} ({riskiest.get('risk_score', 0)}/100)")
-    print(f"  High-risk accounts : {', '.join(a['user'] for a in auth_stats['high_risk_accounts']) or '-'}")
+        print(
+            f"  Riskiest IP        : {riskiest['ip']} ({riskiest.get('risk_score', 0)}/100)"
+        )
+    high_risk_accounts = ", ".join(
+        account["user"] for account in auth_stats["high_risk_accounts"]
+    )
+    print(f"  High-risk accounts : {high_risk_accounts or '-'}")
     return 0
 
 

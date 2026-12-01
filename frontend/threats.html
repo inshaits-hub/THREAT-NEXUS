@@ -20,10 +20,16 @@
           <span id="threats-count">-</span>
         </p>
       </div>
-      <button class="btn btn-secondary" id="threats-export-button" type="button">
-        <span class="material-symbols-outlined" data-icon="file_download">file_download</span>
-        <span>Export report</span>
-      </button>
+      <div class="flex items-center gap-2 shrink-0">
+        <button class="btn btn-secondary" id="threats-blocklist-button" type="button">
+          <span class="material-symbols-outlined" data-icon="shield_lock">security</span>
+          <span>Blocklist</span>
+        </button>
+        <button class="btn btn-secondary" id="threats-export-button" type="button">
+          <span class="material-symbols-outlined" data-icon="file_download">file_download</span>
+          <span>Export report</span>
+        </button>
+      </div>
     </div>
 
     <div class="card mb-4">
@@ -45,6 +51,16 @@
               <option value="HIGH">High</option>
               <option value="MEDIUM">Medium</option>
               <option value="LOW">Low</option>
+            </select>
+          </div>
+          <div class="field w-full sm:w-auto sm:min-w-[160px]">
+            <label class="field-label" for="threats-filter-status">Status</label>
+            <select class="select" id="threats-filter-status">
+              <option value="">All statuses</option>
+              <option value="OPEN">Open</option>
+              <option value="INVESTIGATING">Investigating</option>
+              <option value="RESOLVED">Resolved</option>
+              <option value="FALSE_POSITIVE">False positive</option>
             </select>
           </div>
           <div class="field w-full sm:w-auto sm:min-w-[212px]">
@@ -86,6 +102,7 @@
           <thead>
             <tr>
               <th scope="col" class="w-[132px]">Severity</th>
+              <th scope="col" class="w-[132px]">Status</th>
               <th scope="col">Type</th>
               <th scope="col" class="w-[148px]">Source IP</th>
               <th scope="col" class="min-w-[240px]">Details</th>
@@ -175,11 +192,59 @@
       </div>
     </div>
   </div>
+
+  <div
+    class="fixed inset-0 bg-rail/55 backdrop-blur-[2px] z-[60] flex items-center justify-center p-4 overflow-y-auto hidden"
+    aria-labelledby="blocklist-dialog-title" aria-modal="true" id="blocklist-dialog-overlay" role="dialog">
+    <div
+      class="w-full max-w-[600px] bg-white border border-outline-variant shadow-popover p-5 sm:p-6 z-50 rounded-xl relative my-auto animate-rise">
+      <div class="flex items-center justify-between pb-3 border-b border-surface-container">
+        <div>
+          <h2 class="text-[15px] font-semibold text-on-surface" id="blocklist-dialog-title">Copilot firewall blocklist</h2>
+          <p class="text-[12px] text-secondary mt-0.5">Review-only UFW rules for active (Open &amp; Investigating) threats.</p>
+        </div>
+        <button class="btn btn-icon !w-7 !h-7" aria-label="Close blocklist dialog" id="blocklist-dialog-close-button"
+          type="button">
+          <span class="material-symbols-outlined" data-icon="close">close</span>
+        </button>
+      </div>
+      <div class="pt-4 space-y-4">
+        <div class="flex flex-wrap items-end justify-between gap-3">
+          <div class="field w-full sm:w-[210px]">
+            <label class="field-label" for="blocklist-min-severity">Minimum severity</label>
+            <select class="select" id="blocklist-min-severity">
+              <option value="">All active severities</option>
+              <option value="HIGH">High &amp; Critical</option>
+              <option value="CRITICAL">Critical only</option>
+            </select>
+          </div>
+          <div class="text-[12px] text-secondary mono" id="blocklist-summary-text">Loading...</div>
+        </div>
+        <div
+          class="bg-surface-container rounded-lg border border-outline-variant p-3 mono text-[12px] space-y-1.5 max-h-[240px] overflow-auto custom-scroll whitespace-pre"
+          id="blocklist-commands-box"></div>
+        <p class="text-[11.5px] text-secondary" id="blocklist-note-text"></p>
+        <p class="text-[12.5px] text-sev-critical-text hidden" id="blocklist-dialog-error"></p>
+      </div>
+      <div class="border-t border-surface-container pt-4 mt-5 flex flex-wrap justify-end gap-2.5">
+        <button class="btn btn-secondary" id="blocklist-dialog-cancel-button" type="button">Close</button>
+        <button class="btn btn-secondary" id="blocklist-copy-button" type="button">
+          <span class="material-symbols-outlined" data-icon="content_copy">content_copy</span>
+          <span>Copy commands</span>
+        </button>
+        <button class="btn btn-primary" id="blocklist-download-button" type="button">
+          <span class="material-symbols-outlined" data-icon="download">download</span>
+          <span>Download .sh</span>
+        </button>
+      </div>
+    </div>
+  </div>
   <script src="js/config.js"></script>
   <script src="js/core/dom.js"></script>
   <script src="js/core/format.js"></script>
   <script src="js/core/pagination.js"></script>
   <script src="js/ui/severity.js"></script>
+  <script src="js/services/auth.js"></script>
   <script src="js/services/http-client.js"></script>
   <script src="js/services/mock-data.js"></script>
   <script src="js/services/report-builder.js"></script>

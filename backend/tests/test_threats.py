@@ -120,7 +120,7 @@ def test_benign_login_failures_below_threshold_stay_quiet(clean_events, auth_lin
 # --------------------------------------------------------------------------- #
 def test_request_spike_detected():
     lines = [
-        f'198.51.100.50 - - [28/Sep/2026:15:00:{index % 60:02d} +0000] '
+        f"198.51.100.50 - - [28/Sep/2026:15:00:{index % 60:02d} +0000] "
         f'"GET /p{index} HTTP/1.1" 200 512 "-" "curl/8.4.0"'
         for index in range(61)
     ]
@@ -153,8 +153,10 @@ def test_daytime_admin_path_not_flagged():
 
 def test_off_hour_sensitive_login_detected():
     lines = [
-        "Sep 28 03:20:00 web01 sshd[2999]: Accepted password for root from "
-        "10.9.9.9 port 2222 ssh2"
+        (
+            "Sep 28 03:20:00 web01 sshd[2999]: Accepted password for root from "
+            "10.9.9.9 port 2222 ssh2"
+        )
     ]
     threats = detect_threats(log_parser.parse_lines(lines))
     off_hour = [t for t in threats if t["type"] == "OFF_HOUR_ADMIN"]
@@ -168,7 +170,9 @@ def test_off_hour_sensitive_login_detected():
 # --------------------------------------------------------------------------- #
 def test_port_scan_detected():
     lines = []
-    for index, port in enumerate([21, 22, 23, 25, 53, 80, 110, 135, 139, 443, 445, 3389]):
+    for index, port in enumerate(
+        [21, 22, 23, 25, 53, 80, 110, 135, 139, 443, 445, 3389]
+    ):
         second = index * 4
         lines.append(
             f"Sep 28 09:25:{second:02d} fw01 kernel: [UFW BLOCK] IN=eth0 OUT= "
@@ -185,7 +189,7 @@ def test_port_scan_detected():
 
 def test_web_directory_scan_detected():
     lines = [
-        f'64.66.66.66 - - [28/Sep/2026:16:00:{index % 60:02d} +0000] '
+        f"64.66.66.66 - - [28/Sep/2026:16:00:{index % 60:02d} +0000] "
         f'"GET /hidden/dir{index} HTTP/1.1" 404 123 "-" "scanner/1.0"'
         for index in range(21)
     ]
@@ -219,7 +223,7 @@ def test_risk_scores_are_bounded_and_cumulative(brute_events, web_lines):
     scores = compute_ip_risk_scores(events, threats)
 
     assert scores, "flagged IPs must receive a score"
-    for ip, score in scores.items():
+    for score in scores.values():
         assert 0 <= score <= 100
 
     brute_ip = scores.get("203.0.113.9", 0)
@@ -289,9 +293,7 @@ def test_distributed_targeting_of_admin_is_flagged():
             f"from {ip} port {52000 + index} ssh2"
         )
     stats = auth_analyzer.analyze_authentication(log_parser.parse_lines(lines))
-    admin = next(
-        (a for a in stats["high_risk_accounts"] if a["user"] == "admin"), None
-    )
+    admin = next((a for a in stats["high_risk_accounts"] if a["user"] == "admin"), None)
 
     assert admin is not None, "3 IPs targeting 'admin' must be flagged"
     assert len(admin["targeted_by_ips"]) == 3
@@ -320,10 +322,14 @@ def test_session_windows_group_by_inactivity_gap(auth_lines):
 
     # A 10 minute gap splits one IP into two sessions.
     gap_lines = [
-        "Sep 28 09:00:00 web01 sshd[2100]: Accepted password for alice from "
-        "10.1.1.1 port 51111 ssh2",
-        "Sep 28 09:12:00 web01 sshd[2101]: Accepted password for alice from "
-        "10.1.1.1 port 51112 ssh2",
+        (
+            "Sep 28 09:00:00 web01 sshd[2100]: Accepted password for alice from "
+            "10.1.1.1 port 51111 ssh2"
+        ),
+        (
+            "Sep 28 09:12:00 web01 sshd[2101]: Accepted password for alice from "
+            "10.1.1.1 port 51112 ssh2"
+        ),
     ]
     gap_stats = auth_analyzer.analyze_authentication(log_parser.parse_lines(gap_lines))
     assert len(gap_stats["sessions"]) == 2
@@ -332,11 +338,7 @@ def test_session_windows_group_by_inactivity_gap(auth_lines):
 def test_failure_events_deduplicates_invalid_user_pairs(auth_lines):
     events = log_parser.parse_lines(auth_lines)
     failures = auth_analyzer.failure_events(events)
-    pairs = [
-        event
-        for event in failures
-        if event["user"] == "oracle"
-    ]
+    pairs = [event for event in failures if event["user"] == "oracle"]
 
     assert len(pairs) == 1, "one attempt is reported by two auth.log lines"
     assert len(failures) == 3
@@ -419,9 +421,7 @@ def test_badge_colors():
 
 def test_alerts_sorted_by_severity_then_risk():
     alerts = alert_manager.process_alerts(_raw_threats())
-    ranks = [
-        alert_manager.SEVERITY_RANK[alert["severity"]] for alert in alerts
-    ]
+    ranks = [alert_manager.SEVERITY_RANK[alert["severity"]] for alert in alerts]
 
     assert ranks == sorted(ranks)
     assert alerts[0]["severity"] == "CRITICAL"
@@ -487,7 +487,7 @@ def test_merging_alerts_sums_attempts_without_losing_any():
     assert sorted(a["attempts"] for a in alerts) == [5, 7]
     assert sum(a["attempts"] for a in alerts) == sum(t["attempts"] for t in raw)
     # occurrences counts the merged threats; attempts counts the log events.
-    merged = [a for a in alerts if a["occurrences"] == 2][0]
+    merged = next(a for a in alerts if a["occurrences"] == 2)
     assert merged["attempts"] == 7
 
 
@@ -506,4 +506,3 @@ def test_alert_attempts_falls_back_to_one():
     )
     assert alerts[0]["attempts"] == 1
     assert alerts[0]["payload"]["attempts"] == 1
-

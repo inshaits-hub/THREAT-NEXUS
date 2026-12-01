@@ -16,8 +16,10 @@ collapses those pairs before anything is counted.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Any
 
 try:  # package import (``from src import auth_analyzer``)
     from .log_parser import event_time
@@ -68,11 +70,11 @@ DEFAULT_MIN_FAILURES = 3
 ALERT_FAILURES = 10
 
 
-def failure_events(events: Iterable[Dict]) -> List[Dict]:
+def failure_events(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Failed attempts with duplicate ``Invalid user``/``Failed password`` pairs
     for the same source IP + username collapsed into a single failure."""
-    failures: List[Dict] = []
-    last_seen: Dict[Tuple, Tuple[Optional[datetime], str, int]] = {}
+    failures: list[dict[str, Any]] = []
+    last_seen: dict[tuple[Any, Any], tuple[datetime | None, str, int]] = {}
 
     for index, event in enumerate(events):
         action = event.get("action")
@@ -106,105 +108,124 @@ def failure_events(events: Iterable[Dict]) -> List[Dict]:
     return failures
 
 
-def _iso(moment: Optional[datetime], fallback) -> Optional[str]:
+def _iso(moment: datetime | None, fallback: str | None) -> str | None:
     if isinstance(moment, datetime):
         return moment.isoformat(sep=" ")
     return fallback
 
 
-def analyze_authentication(
-    parsed_events: Iterable[Dict],
-    sensitive_accounts: Optional[Iterable[str]] = None,
-    min_failures: int = DEFAULT_MIN_FAILURES,
-) -> Dict:
-    """Aggregate authentication posture across normalized events."""
-    events = [e for e in parsed_events if e.get("action") in AUTH_ACTIONS]
-    failure_ids = {id(e) for e in failure_events(events)}
-    sensitive = {a.lower() for a in (sensitive_accounts or SENSITIVE_ACCOUNTS)}
+@dataclass(slots=True)
+class _AuthenticationAggregate:
+    """Mutable counters collected while traversing normalized auth events."""
 
-    per_ip: Dict[str, Dict] = {}
-    per_user: Dict[str, Dict] = {}
-    ip_user_map: Dict[str, Dict[str, Dict[str, int]]] = defaultdict(dict)
-    ip_timeline: Dict[str, List[Tuple[Optional[datetime], int, Dict]]] = defaultdict(
-        list
+    per_ip: dict[str, dict[str, Any]] = field(default_factory=dict)
+    per_user: dict[str, dict[str, Any]] = field(default_factory=dict)
+    ip_user_map: defaultdict[str, dict[str, dict[str, int]]] = field(
+        default_factory=lambda: defaultdict(dict)
     )
+    ip_timeline: defaultdict[str, list[tuple[datetime | None, int, dict[str, Any]]]] = (
+        field(default_factory=lambda: defaultdict(list))
+    )
+    successful: int = 0
+    failed: int = 0
 
-    successful = 0
-    failed = 0
+    def add_event(
+        self, event: dict[str, Any], index: int, failure_ids: set[int]
+    ) -> None:
+        """Accumulate one event into its source and target account buckets."""
+        if id(event) in failure_ids:
+            self.failed += 1
+        elif event.get("action") in SUCCESS_ACTIONS:
+            self.successful += 1
+        self._add_ip_event(event, index, failure_ids)
+        self._add_user_event(event, failure_ids)
 
-    for index, event in enumerate(events):
+    def _add_ip_event(
+        self, event: dict[str, Any], index: int, failure_ids: set[int]
+    ) -> None:
+        """Accumulate a source-IP bucket and its user relation."""
         ip = event.get("ip")
+        if not ip:
+            return
         user = event.get("user")
-        action = event.get("action")
-        moment = event_time(event)
         is_failure = id(event) in failure_ids
-        is_success = action in SUCCESS_ACTIONS
-
+        is_success = event.get("action") in SUCCESS_ACTIONS
+        moment = event_time(event)
+        bucket = self.per_ip.setdefault(
+            ip,
+            {
+                "ip": ip,
+                "success": 0,
+                "failure": 0,
+                "total": 0,
+                "success_ratio": 0.0,
+                "first_seen": None,
+                "last_seen": None,
+                "window_seconds": 0,
+            },
+        )
+        bucket["total"] += 1
         if is_failure:
-            failed += 1
+            bucket["failure"] += 1
         elif is_success:
-            successful += 1
+            bucket["success"] += 1
+        if moment is not None:
+            if bucket["first_seen"] is None or moment < bucket["first_seen"]:
+                bucket["first_seen"] = moment
+            if bucket["last_seen"] is None or moment > bucket["last_seen"]:
+                bucket["last_seen"] = moment
 
-        if ip:
-            bucket = per_ip.setdefault(
-                ip,
-                {
-                    "ip": ip,
-                    "success": 0,
-                    "failure": 0,
-                    "total": 0,
-                    "success_ratio": 0.0,
-                    "first_seen": None,
-                    "last_seen": None,
-                    "window_seconds": 0,
-                },
-            )
-            bucket["total"] += 1
-            if is_failure:
-                bucket["failure"] += 1
-            elif is_success:
-                bucket["success"] += 1
-            if moment is not None:
-                if bucket["first_seen"] is None or moment < bucket["first_seen"]:
-                    bucket["first_seen"] = moment
-                if bucket["last_seen"] is None or moment > bucket["last_seen"]:
-                    bucket["last_seen"] = moment
-
-            ip_timeline[ip].append((moment, index, event))
-
-            if user:
-                relation = ip_user_map[ip].setdefault(
-                    user, {"attempts": 0, "failures": 0, "successes": 0}
-                )
-                relation["attempts"] += 1
-                if is_failure:
-                    relation["failures"] += 1
-                elif is_success:
-                    relation["successes"] += 1
-
+        self.ip_timeline[ip].append((moment, index, event))
         if user:
-            target = per_user.setdefault(
-                user,
-                {
-                    "user": user,
-                    "attempts": 0,
-                    "failures": 0,
-                    "successes": 0,
-                    "ips": set(),
-                },
-            )
-            target["attempts"] += 1
-            if is_failure:
-                target["failures"] += 1
-            elif is_success:
-                target["successes"] += 1
-            if ip:
-                target["ips"].add(ip)
+            self._add_ip_user_relation(ip, user, is_failure, is_success)
 
-    # ------------------------------------------------------------------ ratios
+    def _add_ip_user_relation(
+        self, ip: str, user: str, is_failure: bool, is_success: bool
+    ) -> None:
+        """Add one event to an IP-to-user attempt relationship."""
+        relation = self.ip_user_map[ip].setdefault(
+            user, {"attempts": 0, "failures": 0, "successes": 0}
+        )
+        relation["attempts"] += 1
+        if is_failure:
+            relation["failures"] += 1
+        elif is_success:
+            relation["successes"] += 1
+
+    def _add_user_event(self, event: dict[str, Any], failure_ids: set[int]) -> None:
+        """Accumulate one target-account bucket."""
+        user = event.get("user")
+        if not user:
+            return
+        ip = event.get("ip")
+        is_failure = id(event) in failure_ids
+        is_success = event.get("action") in SUCCESS_ACTIONS
+        target = self.per_user.setdefault(
+            user,
+            {
+                "user": user,
+                "attempts": 0,
+                "failures": 0,
+                "successes": 0,
+                "ips": set(),
+            },
+        )
+        target["attempts"] += 1
+        if is_failure:
+            target["failures"] += 1
+        elif is_success:
+            target["successes"] += 1
+        if ip:
+            target["ips"].add(ip)
+
+
+def _normalize_ip_stats(per_ip: dict[str, dict[str, Any]]) -> None:
+    """Convert per-IP timestamps and counters to the public result shape."""
     for bucket in per_ip.values():
         settled = bucket["success"] + bucket["failure"]
-        bucket["success_ratio"] = round(bucket["success"] / settled, 3) if settled else 0.0
+        bucket["success_ratio"] = (
+            round(bucket["success"] / settled, 3) if settled else 0.0
+        )
         if bucket["first_seen"] and bucket["last_seen"]:
             bucket["window_seconds"] = int(
                 (bucket["last_seen"] - bucket["first_seen"]).total_seconds()
@@ -212,6 +233,11 @@ def analyze_authentication(
         bucket["first_seen"] = _iso(bucket["first_seen"], None)
         bucket["last_seen"] = _iso(bucket["last_seen"], None)
 
+
+def _normalize_user_stats(
+    per_user: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Build sorted per-user statistics with normalized success ratios."""
     by_user = {
         name: {
             "user": data["user"],
@@ -227,11 +253,18 @@ def analyze_authentication(
         entry["success_ratio"] = (
             round(entry["successes"] / settled, 3) if settled else 0.0
         )
+    return by_user
 
-    # ------------------------------------------------------- high-risk targets
-    high_risk: List[Dict] = []
+
+def _high_risk_accounts(
+    per_user: dict[str, dict[str, Any]],
+    sensitive: set[str],
+    min_failures: int,
+) -> list[dict[str, Any]]:
+    """Identify sensitive or repeatedly targeted user accounts."""
+    high_risk = []
     for user, target in per_user.items():
-        reasons: List[str] = []
+        reasons = []
         ips = sorted(target["ips"])
         if user.lower() in sensitive and target["failures"] >= min_failures:
             reasons.append(
@@ -253,39 +286,50 @@ def analyze_authentication(
                 }
             )
     high_risk.sort(key=lambda item: (-item["failures"], item["user"]))
+    return high_risk
 
-    # ------------------------------------------------- active session windows
-    sessions: List[Dict] = []
-    for ip, items in ip_timeline.items():
-        current: Optional[Dict] = None
-        for moment, _index, event in sorted(items, key=lambda entry: entry[1]):
-            gap = None
-            if current is not None and moment is not None and current["_last"]:
-                gap = (moment - current["_last"]).total_seconds()
-            if current is None or (gap is not None and gap > SESSION_GAP_SECONDS):
-                current = {
+
+def _sessions_for_ip(
+    ip: str, items: list[tuple[datetime | None, int, dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """Group one source IP's events into inactivity-delimited sessions."""
+    sessions: list[dict[str, Any]] = []
+    for moment, _, event in sorted(items, key=lambda entry: entry[1]):
+        gap = None
+        if sessions and moment is not None and sessions[-1]["_last"] is not None:
+            gap = (moment - sessions[-1]["_last"]).total_seconds()
+        if not sessions or (gap is not None and gap > SESSION_GAP_SECONDS):
+            sessions.append(
+                {
                     "ip": ip,
                     "_first": moment,
                     "_last": moment,
                     "attempts": 0,
                     "users": set(),
                 }
-                sessions.append(current)
-            if moment is not None:
-                if current["_first"] is None:
-                    current["_first"] = moment
-                current["_last"] = moment
-            current["attempts"] += 1
-            if event.get("user"):
-                current["users"].add(event["user"])
+            )
+        current = sessions[-1]
+        if moment is not None:
+            if current["_first"] is None:
+                current["_first"] = moment
+            current["_last"] = moment
+        current["attempts"] += 1
+        if event.get("user"):
+            current["users"].add(event["user"])
+    return sessions
 
-    normalized_sessions = []
-    for session in sessions:
-        first = session["_first"]
-        last = session["_last"]
-        normalized_sessions.append(
+
+def _normalize_sessions(
+    sessions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Remove internal timestamps and sort public session records."""
+    normalized = []
+    for item in sessions:
+        first = item["_first"]
+        last = item["_last"]
+        normalized.append(
             {
-                "ip": session["ip"],
+                "ip": item["ip"],
                 "first_seen": _iso(first, None),
                 "last_seen": _iso(last, None),
                 "duration_seconds": (
@@ -293,23 +337,51 @@ def analyze_authentication(
                     if isinstance(first, datetime) and isinstance(last, datetime)
                     else 0
                 ),
-                "attempts": session["attempts"],
-                "users": sorted(session["users"]),
+                "attempts": item["attempts"],
+                "users": sorted(item["users"]),
             }
         )
-    normalized_sessions.sort(key=lambda s: (s["ip"], s["first_seen"] or ""))
+    normalized.sort(key=lambda item: (item["ip"], item["first_seen"] or ""))
+    return normalized
 
-    settled = successful + failed
+
+def analyze_authentication(
+    parsed_events: Iterable[dict[str, Any]],
+    sensitive_accounts: Iterable[str] | None = None,
+    min_failures: int = DEFAULT_MIN_FAILURES,
+) -> dict[str, Any]:
+    """Aggregate authentication posture across normalized events."""
+    events = [event for event in parsed_events if event.get("action") in AUTH_ACTIONS]
+    failure_ids = {id(event) for event in failure_events(events)}
+    sensitive = {name.lower() for name in (sensitive_accounts or SENSITIVE_ACCOUNTS)}
+    aggregate = _AuthenticationAggregate()
+    for index, event in enumerate(events):
+        aggregate.add_event(event, index, failure_ids)
+
+    _normalize_ip_stats(aggregate.per_ip)
+    by_user = _normalize_user_stats(aggregate.per_user)
+    high_risk = _high_risk_accounts(aggregate.per_user, sensitive, min_failures)
+    sessions = []
+    for ip, items in aggregate.ip_timeline.items():
+        sessions.extend(_sessions_for_ip(ip, items))
+    normalized_sessions = _normalize_sessions(sessions)
+
     return {
         "total_auth_events": len(events),
-        "successful_logins": successful,
-        "failed_logins": failed,
-        "success_rate": round(successful / settled, 3) if settled else 0.0,
-        "unique_ips": len(per_ip),
-        "unique_users": len(per_user),
-        "by_ip": dict(sorted(per_ip.items())),
+        "successful_logins": aggregate.successful,
+        "failed_logins": aggregate.failed,
+        "success_rate": (
+            round(aggregate.successful / (aggregate.successful + aggregate.failed), 3)
+            if aggregate.successful + aggregate.failed
+            else 0.0
+        ),
+        "unique_ips": len(aggregate.per_ip),
+        "unique_users": len(aggregate.per_user),
+        "by_ip": dict(sorted(aggregate.per_ip.items())),
         "by_user": by_user,
-        "ip_user_map": {ip: dict(users) for ip, users in sorted(ip_user_map.items())},
+        "ip_user_map": {
+            ip: dict(users) for ip, users in sorted(aggregate.ip_user_map.items())
+        },
         "high_risk_accounts": high_risk,
         "sessions": normalized_sessions,
     }

@@ -20,8 +20,7 @@ parameter of every call so tests stay deterministic; the app layer reads
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 try:  # package import
     from .log_parser import parse_timestamp
@@ -29,15 +28,15 @@ except ImportError:  # script import (``python src/main.py``)
     from log_parser import parse_timestamp
 
 __all__ = [
-    "SEVERITY_POINTS",
-    "HONEYPOT_BONUS",
     "DEFAULT_LAMBDA",
-    "frequency_points",
-    "severity_points",
+    "HONEYPOT_BONUS",
+    "SEVERITY_POINTS",
     "compute_score",
     "decay",
+    "frequency_points",
     "hours_since",
     "score_factors",
+    "severity_points",
 ]
 
 #: Points contributed by each canonical severity level.
@@ -91,14 +90,14 @@ def decay(score: float, hours: float, lam: float = DEFAULT_LAMBDA) -> float:
     return float(score) * math.exp(-lam * age)
 
 
-def hours_since(timestamp, now: Optional[datetime] = None) -> float:
+def hours_since(timestamp, now: datetime | None = None) -> float:
     """Hours between an event timestamp and now (0.0 when unparseable)."""
     moment = parse_timestamp(timestamp)
     if moment is None:
         return 0.0
-    reference = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    reference = now or datetime.now(UTC).replace(tzinfo=None)
     if isinstance(reference, datetime) and reference.tzinfo is not None:
-        reference = reference.astimezone(timezone.utc).replace(tzinfo=None)
+        reference = reference.astimezone(UTC).replace(tzinfo=None)
     return max(0.0, (reference - moment).total_seconds() / 3600.0)
 
 
@@ -108,7 +107,7 @@ def score_factors(
     honeypot: bool = False,
     timestamp=None,
     lam: float = DEFAULT_LAMBDA,
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
 ) -> dict:
     """Full breakdown behind a threat's score — the explainable number.
 

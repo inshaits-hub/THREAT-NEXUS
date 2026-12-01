@@ -5,6 +5,7 @@ safety contract: generated firewall commands are validated, review-only
 strings and the module contains no execution primitives.
 """
 
+import ast
 import io
 import re
 from pathlib import Path
@@ -44,6 +45,7 @@ def _threat(**overrides):
 # Stage 1: analyze
 # ---------------------------------------------------------------------------
 
+
 def test_analyze_identifies_alert():
     analysis = copilot.analyze(_threat())
     assert analysis["attack_type"] == "SSH_BRUTE_FORCE"
@@ -64,6 +66,7 @@ def test_analyze_resolves_ip_from_details_when_column_missing():
 # Stage 2: explain
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize("threat_type", KNOWN_TYPES)
 def test_explain_covers_every_rule(threat_type):
     text = copilot.explain(_threat(type=threat_type))
@@ -72,10 +75,12 @@ def test_explain_covers_every_rule(threat_type):
 
 
 def test_explain_uses_decoy_path_from_details():
-    text = copilot.explain(_threat(
-        type="HONEYPOT_HIT",
-        details="Decoy '/wp-login.php' requested by requester (GET, user-agent: x)",
-    ))
+    text = copilot.explain(
+        _threat(
+            type="HONEYPOT_HIT",
+            details="Decoy '/wp-login.php' requested by requester (GET, user-agent: x)",
+        )
+    )
     assert "/wp-login.php" in text
 
 
@@ -92,6 +97,7 @@ def test_unknown_rule_still_explains():
 # ---------------------------------------------------------------------------
 # Stage 3: remediate (review-only)
 # ---------------------------------------------------------------------------
+
 
 def test_remediate_returns_ufw_recommendations_for_valid_ip():
     result = copilot.remediate(_threat())
@@ -126,8 +132,13 @@ def test_hostile_never_reaches_commands():
 
 
 def test_commands_match_safe_ufw_grammar():
-    for hostile_ip in ("203.0.113.9", "2001:db8::1", "junk; drop table x",
-                       "<ATTACKER_IP>", None):
+    for hostile_ip in (
+        "203.0.113.9",
+        "2001:db8::1",
+        "junk; drop table x",
+        "<ATTACKER_IP>",
+        None,
+    ):
         for cmd in copilot.remediate(_threat(ip=hostile_ip))["commands"]:
             assert cmd.startswith("sudo ufw "), cmd
             match = re.search(r"\bfrom (\S+)", cmd)
@@ -135,18 +146,38 @@ def test_commands_match_safe_ufw_grammar():
                 token = match.group(1)
                 if token != "<ATTACKER_IP>":
                     import ipaddress
+
                     ipaddress.ip_address(token)  # raises if unsafe
 
 
 def test_module_contains_no_execution_primitives():
-    source = Path("src/copilot.py").read_text(encoding="utf-8")
-    assert not re.search(r"^\s*(import subprocess|from subprocess)", source, re.M)
-    assert "os.system(" not in source
-    assert "os.popen(" not in source
-    assert not re.search(r"\beval\(", source)
-    assert not re.search(r"\bexec\(", source)
-    assert not re.search(r"__import__\(", source)
-    assert "pty." not in source
+    source_path = Path(__file__).resolve().parents[1] / "src" / "copilot.py"
+    source = source_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(source_path))
+
+    imported_modules = set()
+    called_names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported_modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported_modules.add(node.module)
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                called_names.add(func.id)
+            elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+                called_names.add(f"{func.value.id}.{func.attr}")
+
+    assert not any(
+        name == "subprocess" or name.startswith("subprocess.")
+        for name in imported_modules
+    )
+    assert not {"os.system", "os.popen", "eval", "exec", "__import__"} & called_names
+    assert not any(
+        name == "pty" or name.startswith("pty.") for name in imported_modules
+    )
+    assert not any(name.startswith("pty.") for name in called_names)
 
 
 def test_build_playbook_shape():
@@ -159,6 +190,7 @@ def test_build_playbook_shape():
 # ---------------------------------------------------------------------------
 # Compatibility wrapper (old barira_dev API): generate_copilot_output
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("threat_type", KNOWN_TYPES)
 def test_wrapper_has_explanation_and_remediation_for_each_type(threat_type):
@@ -204,11 +236,14 @@ def test_wrapper_malicious_ip_is_rejected():
 # API surface
 # ---------------------------------------------------------------------------
 
+
 def test_copilot_endpoint_explains_a_stored_threat(client, brute_lines):
+    csrf_token = client.get("/api/v1/auth/csrf").get_json()["csrf_token"]
     upload = client.post(
         "/api/v1/upload",
         data={"file": (io.BytesIO("\n".join(brute_lines).encode()), "b.log")},
         content_type="multipart/form-data",
+        headers={"X-CSRF-Token": csrf_token},
     )
     assert upload.status_code == 200
     threats = client.get("/api/v1/threats").get_json()
@@ -227,4 +262,5 @@ def test_copilot_endpoint_explains_a_stored_threat(client, brute_lines):
 def test_copilot_endpoint_404_for_unknown_threat(client):
     resp = client.get("/api/v1/copilot/999999")
     assert resp.status_code == 404
-    assert resp.get_json()["status"] == "error"
+    error = resp.get_json()
+    assert error["status"] == "error"
