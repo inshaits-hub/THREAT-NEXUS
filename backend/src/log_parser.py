@@ -161,7 +161,10 @@ def parse_timestamp(value: Any, default_year: int | None = None) -> datetime | N
     # Epoch seconds.
     if re.fullmatch(r"\d{9,11}(\.\d+)?", text):
         try:
-            return _naive_utc(datetime.fromtimestamp(float(text), tz=UTC))
+            epoch_seconds = float(text)
+            if not 0 <= epoch_seconds <= 4_102_444_800:
+                return None
+            return _naive_utc(datetime.fromtimestamp(epoch_seconds, tz=UTC))
         except (OSError, OverflowError, ValueError):
             return None
 

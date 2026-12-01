@@ -58,7 +58,7 @@ DEFAULT_CORS_ORIGINS = (
     "http://localhost:3000,http://127.0.0.1:3000,"
     "http://localhost:5000,http://127.0.0.1:5000"
 )
-CORS_METHODS = ("GET", "POST", "OPTIONS")
+CORS_METHODS = ("GET", "POST", "PATCH", "OPTIONS")
 CORS_HEADERS = ("Content-Type", "X-CSRF-Token")
 INSECURE_SECRET_KEYS = {"", "dev-secret", "change-me-in-production"}
 
