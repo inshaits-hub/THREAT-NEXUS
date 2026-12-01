@@ -23,50 +23,75 @@ import logging
 import os
 import socket
 import threading
-from typing import Callable, Optional
+from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
 DEFAULT_PORT = 2222
-DEFAULT_HOST = "0.0.0.0"
+# B104 is accepted: the listener is disabled unless explicitly enabled, and
+# deployments intentionally bind this trap to all interfaces.
+DEFAULT_HOST = "0.0.0.0"  # nosec B104
 
 _ENV_TRUE = {"1", "true", "yes", "on"}
 
 
 def env_enabled(name: str = "SSH_DECOY_ENABLED") -> bool:
+    """Return whether the named environment flag explicitly enables the trap."""
     return str(os.environ.get(name, "")).strip().lower() in _ENV_TRUE
 
 
 def env_port() -> int:
+    """Read the listener port, warning and falling back on invalid values."""
     try:
-        return int(os.environ.get("SSH_DECOY_PORT", DEFAULT_PORT))
+        port = int(os.environ.get("SSH_DECOY_PORT", DEFAULT_PORT))
     except (TypeError, ValueError):
+        log.warning(
+            "Invalid SSH_DECOY_PORT=%r; using default port %s",
+            os.environ.get("SSH_DECOY_PORT"),
+            DEFAULT_PORT,
+        )
         return DEFAULT_PORT
+    if not 0 <= port <= 65535:
+        log.warning(
+            "SSH_DECOY_PORT=%r is outside the valid range; using default port %s",
+            port,
+            DEFAULT_PORT,
+        )
+        return DEFAULT_PORT
+    return port
 
 
 def env_host() -> str:
+    """Return the configured bind host or the documented default."""
     return os.environ.get("SSH_DECOY_HOST") or DEFAULT_HOST
 
 
 class SSHDecoyServer:
     """Threaded accept-loop that records connections via ``on_hit``."""
 
-    def __init__(self, host: str, port: int,
-                 on_hit: Callable[[str, int], None]) -> None:
+    def __init__(
+        self, host: str, port: int, on_hit: Callable[[str, int], None]
+    ) -> None:
+        """Create a listener that reports each accepted peer through ``on_hit``."""
         self._host = host
         self._requested_port = port
         self._on_hit = on_hit
-        self._sock: Optional[socket.socket] = None
-        self._thread: Optional[threading.Thread] = None
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.port: int = port
 
-    def start(self) -> "SSHDecoyServer":
+    def start(self) -> SSHDecoyServer:
+        """Bind the socket and start its daemon accept-loop thread."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((self._host, self._requested_port))
-        sock.listen(16)
-        sock.settimeout(0.5)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((self._host, self._requested_port))
+            sock.listen(16)
+            sock.settimeout(0.5)
+        except OSError:
+            sock.close()
+            raise
         self._sock = sock
         self.port = sock.getsockname()[1]
         self._stop.clear()
@@ -78,11 +103,14 @@ class SSHDecoyServer:
         return self
 
     def _run(self) -> None:
-        assert self._sock is not None
+        """Accept peers, close immediately, and continue after handler failures."""
+        sock = self._sock
+        if sock is None:
+            raise RuntimeError("SSH decoy worker started without a listening socket.")
         while not self._stop.is_set():
             try:
-                conn, addr = self._sock.accept()
-            except socket.timeout:
+                conn, addr = sock.accept()
+            except TimeoutError:
                 continue
             except OSError:
                 break  # socket closed during shutdown
@@ -90,7 +118,7 @@ class SSHDecoyServer:
                 conn.close()  # never speak SSH, never read a byte of payload
                 try:
                     self._on_hit(addr[0], self.port)
-                except Exception:  # noqa: BLE001 - recording must not kill the loop
+                except Exception:
                     log.exception("SSH decoy hit handler failed")
             finally:
                 try:
@@ -99,6 +127,7 @@ class SSHDecoyServer:
                     pass
 
     def stop(self, timeout: float = 2.0) -> None:
+        """Close the listener and join its worker; safe to call repeatedly."""
         self._stop.set()
         if self._sock is not None:
             try:
@@ -111,7 +140,7 @@ class SSHDecoyServer:
             self._thread = None
 
 
-def start_from_env(on_hit: Callable[[str, int], None]) -> Optional[SSHDecoyServer]:
+def start_from_env(on_hit: Callable[[str, int], None]) -> SSHDecoyServer | None:
     """Start the listener when enabled via env; ``None`` when disabled."""
     if not env_enabled():
         return None

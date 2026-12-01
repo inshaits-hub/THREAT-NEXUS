@@ -20,7 +20,7 @@ def test_production_rejects_insecure_secret(monkeypatch, tmp_path, value):
 def test_production_accepts_real_secret(monkeypatch, tmp_path):
     """Accept a real SECRET_KEY value in production."""
     monkeypatch.setenv("FLASK_ENV", "production")
-    monkeypatch.setenv("SECRET_KEY", "a-long-random-value-for-tests")
+    monkeypatch.setenv("SECRET_KEY", "a-long-random-value-for-tests-2026")
     app = create_app(db_path=tmp_path / "t.db", reports_dir=tmp_path / "reports")
     assert app.config["SECRET_KEY"] == "a-long-random-value-for-tests"
 

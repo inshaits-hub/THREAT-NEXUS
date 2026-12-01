@@ -2,6 +2,9 @@
 
 from pathlib import Path
 
+from conftest import login_test_client
+from src import auth
+
 try:
     from src.app import create_app, socketio
 except ImportError:  # pragma: no cover - script-style import
@@ -27,15 +30,19 @@ def test_upload_emits_threat_alert_events(tmp_path):
         db_path=str(tmp_path / "test.db"), reports_dir=str(tmp_path / "reports")
     )
     client = app.test_client()
+    auth.create_user("test-admin", "test-password-for-suite", "admin")
+    login_test_client(client)
     sio_client = socketio.test_client(app, flask_test_client=client)
     assert sio_client.is_connected()
     sio_client.get_received()  # drop the connect handshake
 
+    csrf_token = client.get("/api/v1/auth/csrf").get_json()["csrf_token"]
     with DEMO_LOG.open("rb") as handle:
         response = client.post(
             "/api/v1/upload",
             data={"file": (handle, "demo.log")},
             content_type="multipart/form-data",
+            headers={"X-CSRF-Token": csrf_token},
         )
 
     assert response.status_code == 200
@@ -51,10 +58,15 @@ def test_upload_without_listeners_still_succeeds(tmp_path):
     app = create_app(
         db_path=str(tmp_path / "test2.db"), reports_dir=str(tmp_path / "reports2")
     )
+    auth.create_user("test-admin", "test-password-for-suite", "admin")
+    client = app.test_client()
+    login_test_client(client)
+    csrf_token = client.get("/api/v1/auth/csrf").get_json()["csrf_token"]
     with DEMO_LOG.open("rb") as handle:
-        response = app.test_client().post(
+        response = client.post(
             "/api/v1/upload",
             data={"file": (handle, "demo.log")},
             content_type="multipart/form-data",
+            headers={"X-CSRF-Token": csrf_token},
         )
     assert response.status_code == 200
