@@ -1,6 +1,5 @@
 """SSH decoy listener: opt-in trap that records hits (spec §4.5)."""
 
-import os
 import socket
 import time
 
@@ -23,6 +22,7 @@ def _wait(predicate, timeout=3.0):
 # Configuration / safety defaults
 # ---------------------------------------------------------------------------
 
+
 def test_disabled_by_default(monkeypatch):
     monkeypatch.delenv("SSH_DECOY_ENABLED", raising=False)
     assert ssh_decoy.env_enabled() is False
@@ -40,6 +40,13 @@ def test_env_parsing(monkeypatch):
     assert ssh_decoy.env_port() == ssh_decoy.DEFAULT_PORT
 
 
+def test_invalid_port_is_logged_and_uses_default(monkeypatch, caplog):
+    monkeypatch.setenv("SSH_DECOY_PORT", "65536")
+
+    assert ssh_decoy.env_port() == ssh_decoy.DEFAULT_PORT
+    assert "outside the valid range" in caplog.text
+
+
 def test_bind_failure_returns_none_and_never_raises(monkeypatch):
     # 203.0.0.1 (TEST-NET-1) is not a local address -> bind must fail.
     monkeypatch.setenv("SSH_DECOY_ENABLED", "true")
@@ -51,6 +58,7 @@ def test_bind_failure_returns_none_and_never_raises(monkeypatch):
 # ---------------------------------------------------------------------------
 # Listener behaviour
 # ---------------------------------------------------------------------------
+
 
 def test_listener_records_connection_and_closes_without_ssh():
     hits = []
@@ -80,6 +88,17 @@ def test_stop_is_idempotent():
     server.stop()  # second stop must not raise
 
 
+def test_worker_without_socket_fails_explicitly():
+    server = ssh_decoy.SSHDecoyServer("127.0.0.1", 0, lambda _ip, _port: None)
+
+    try:
+        server._run()
+    except RuntimeError as exc:
+        assert "without a listening socket" in str(exc)
+    else:
+        raise AssertionError("worker must require an initialized listener")
+
+
 def test_handler_crash_does_not_kill_listener():
     def boom(ip, port):
         raise RuntimeError("handler down")
@@ -100,10 +119,10 @@ def test_handler_crash_does_not_kill_listener():
 # App integration
 # ---------------------------------------------------------------------------
 
+
 def test_app_does_not_start_decoy_by_default(tmp_path, monkeypatch):
     monkeypatch.delenv("SSH_DECOY_ENABLED", raising=False)
-    app = create_app(db_path=tmp_path / "nossH.db",
-                     reports_dir=tmp_path / "reports")
+    app = create_app(db_path=tmp_path / "nossH.db", reports_dir=tmp_path / "reports")
     assert app.extensions.get("ssh_decoy") is None
 
 
@@ -121,8 +140,11 @@ def test_app_starts_decoy_when_enabled_and_records_hit(tmp_path, monkeypatch):
             pass
 
         def recorded():
-            hits = [r for r in database.get_threats(db_path=db)
-                    if r["type"] == "HONEYPOT_HIT"]
+            hits = [
+                r
+                for r in database.get_threats(db_path=db)
+                if r["type"] == "HONEYPOT_HIT"
+            ]
             return bool(hits), hits
 
         assert _wait(lambda: recorded()[0]), "SSH trap hit must be persisted"
@@ -137,21 +159,27 @@ def test_app_starts_decoy_when_enabled_and_records_hit(tmp_path, monkeypatch):
 
 def test_ssh_hit_streams_like_decoy_hits(tmp_path, monkeypatch):
     """The SSH trap uses the same notifier path as HTTP decoys (spec §4.5)."""
+    from conftest import login_test_client
+
+    from src.auth import create_user
+
     monkeypatch.setenv("SSH_DECOY_ENABLED", "1")
     monkeypatch.setenv("SSH_DECOY_HOST", "127.0.0.1")
     monkeypatch.setenv("SSH_DECOY_PORT", "0")
     db = str(tmp_path / "ssh2.db")
     app = create_app(db_path=db, reports_dir=tmp_path / "reports")
     app.config["TESTING"] = True
+    create_user("test-admin", "test-password-for-suite", "admin")
     server = app.extensions["ssh_decoy"]
-    ws = app.extensions["socketio"].test_client(app)
+    http = app.test_client()
+    login_test_client(http)
+    ws = app.extensions["socketio"].test_client(app, flask_test_client=http)
     try:
         with socket.create_connection(("127.0.0.1", server.port), timeout=2):
             pass
 
         def drain():
-            return [p for p in ws.get_received()
-                    if p["name"] == "threat_alert"]
+            return [p for p in ws.get_received() if p["name"] == "threat_alert"]
 
         collected = []
         assert _wait(

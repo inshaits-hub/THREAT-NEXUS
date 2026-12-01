@@ -28,7 +28,11 @@ services:
       # Never ship the debugger: FLASK_ENV=production disables the reloader
       # and the interactive Werkzeug console.
       FLASK_ENV: production
-      SECRET_KEY: "${SECRET_KEY:-change-me-in-production}"
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in backend/.env}"
+      RATELIMIT_STORAGE_URI: redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
     volumes:
       # Named volumes so the SQLite database and reports outlive the container.
       - db-data:/app/instance
@@ -47,6 +51,17 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+
+  redis:
+    image: redis:7-alpine
+    container_name: insha-backend-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
 
   # One-shot: analyze a log file and print the executive summary.
   #   docker compose run --rm cli

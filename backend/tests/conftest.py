@@ -99,10 +99,10 @@ def clean_events():
     return log_parser.parse_lines(lines)
 
 
-
 @pytest.fixture
 def app(tmp_path):
     """Create an isolated Flask app for each test."""
+    from src import auth
     from src.app import create_app
 
     application = create_app(
@@ -110,13 +110,36 @@ def app(tmp_path):
         reports_dir=tmp_path / "reports",
     )
     application.config["TESTING"] = True
+    auth.create_user("test-admin", "test-password-for-suite", "admin")
     return application
+
+
+def login_test_client(
+    client, username="test-admin", password="test-password-for-suite"
+):
+    """Authenticate a test client using the public CSRF and login routes."""
+    csrf_response = client.get("/api/v1/auth/csrf")
+    assert csrf_response.status_code == 200
+    token = csrf_response.get_json()["csrf_token"]
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"username": username, "password": password},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    return response.get_json()["user"]
+
+
+def authenticated_test_client(app):
+    client = app.test_client()
+    login_test_client(client)
+    return client
 
 
 @pytest.fixture
 def client(app):
     """Provide a test client backed by an isolated Flask application."""
-    return app.test_client()
+    return authenticated_test_client(app)
 
 
 @pytest.fixture

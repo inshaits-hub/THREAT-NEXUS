@@ -9,13 +9,17 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 
 LOG_COLUMNS = ("timestamp", "ip", "user", "action", "log_type", "raw_line")
+LOG_INSERT_SQL = (
+    "INSERT INTO logs (timestamp, ip, user, action, log_type, raw_line) "
+    "VALUES (?, ?, ?, ?, ?, ?)"
+)
 THREAT_COLUMNS = (
     "type",
     "ip",
@@ -26,6 +30,11 @@ THREAT_COLUMNS = (
     "risk_score",
     "attempts",
     "risk_factors",
+)
+THREAT_INSERT_SQL = (
+    "INSERT INTO threats "
+    "(type, ip, severity, details, path, timestamp, risk_score, attempts, risk_factors) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 #: Newest threats kept on disk; older rows are pruned so endless decoy
@@ -62,10 +71,25 @@ CREATE TABLE IF NOT EXISTS summary (
     unique_ips       INTEGER,
     created_at       TEXT
 );
+CREATE TABLE IF NOT EXISTS web_users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    username      TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('analyst', 'admin')),
+    is_active     INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS web_sessions (
+    session_hash TEXT PRIMARY KEY,
+    data         TEXT NOT NULL,
+    created_at   REAL NOT NULL,
+    last_seen    REAL NOT NULL,
+    expires_at   REAL NOT NULL
+);
 """
 
 
-def load_env(path: Optional[Path] = None) -> None:
+def load_env(path: Path | None = None) -> None:
     """Populate ``os.environ`` from ``backend/.env`` without overriding
     variables that are already set."""
     env_file = Path(path) if path else BACKEND_ROOT / ".env"
@@ -94,6 +118,7 @@ def resolve_path(value) -> Path:
 
 
 def get_db_path() -> Path:
+    """Return the configured SQLite file path."""
     return resolve_path(os.environ.get("DB_PATH", "instance/logs.db"))
 
 
@@ -104,6 +129,7 @@ def set_db_path(path) -> Path:
 
 
 def get_connection(db_path=None) -> sqlite3.Connection:
+    """Open a configured SQLite connection with row access and WAL settings."""
     path = Path(db_path) if db_path is not None else get_db_path()
     if not path.is_absolute():
         path = resolve_path(path)
@@ -160,6 +186,7 @@ def init_db(db_path=None) -> str:
 
 
 def _write(sql: str, rows: Iterable[tuple], db_path=None, conn=None) -> int:
+    """Execute a parameterized batch, owning its transaction only if needed."""
     own = conn is None
     connection = conn or get_connection(db_path)
     try:
@@ -174,24 +201,22 @@ def _write(sql: str, rows: Iterable[tuple], db_path=None, conn=None) -> int:
             connection.close()
 
 
-def insert_logs(events: Iterable[Dict], db_path=None, conn=None) -> int:
-    placeholders = ",".join("?" for _ in LOG_COLUMNS)
-    columns = ",".join(LOG_COLUMNS)
+def insert_logs(events: Iterable[dict], db_path=None, conn=None) -> int:
+    """Insert normalized log events and return the number of inserted rows."""
     rows = [
         tuple(event.get(column) for column in LOG_COLUMNS) for event in events or []
     ]
-    return _write(
-        f"INSERT INTO logs ({columns}) VALUES ({placeholders})", rows, db_path, conn
-    )
+    return _write(LOG_INSERT_SQL, rows, db_path, conn)
 
 
-def insert_threats(threats: Iterable[Dict], db_path=None, conn=None) -> int:
-    placeholders = ",".join("?" for _ in THREAT_COLUMNS)
-    columns = ",".join(THREAT_COLUMNS)
+def insert_threats(threats: Iterable[dict], db_path=None, conn=None) -> int:
+    """Insert threat records, normalizing optional attempt and factor fields."""
     rows = []
     for threat in threats or []:
         try:
-            attempts = max(1, int(threat.get("attempts") or threat.get("occurrences") or 1))
+            attempts = max(
+                1, int(threat.get("attempts") or threat.get("occurrences") or 1)
+            )
         except (TypeError, ValueError):
             attempts = 1
         rows.append(
@@ -207,12 +232,11 @@ def insert_threats(threats: Iterable[Dict], db_path=None, conn=None) -> int:
                 json.dumps(threat.get("risk_factors") or []),
             )
         )
-    return _write(
-        f"INSERT INTO threats ({columns}) VALUES ({placeholders})", rows, db_path, conn
-    )
+    return _write(THREAT_INSERT_SQL, rows, db_path, conn)
 
 
-def save_summary(summary: Dict, db_path=None, conn=None) -> int:
+def save_summary(summary: dict, db_path=None, conn=None) -> int:
+    """Persist one summary snapshot and return the number of inserted rows."""
     rows = [
         (
             int(summary.get("total_events", 0)),
@@ -232,11 +256,32 @@ def save_summary(summary: Dict, db_path=None, conn=None) -> int:
     )
 
 
-def get_summary(db_path=None, conn=None) -> Dict[str, int]:
+def store_analysis(
+    events: Iterable[dict],
+    threats: Iterable[dict],
+    summary: dict,
+    db_path=None,
+) -> None:
+    """Atomically persist an analysis to an initialized database."""
+    conn = get_connection(db_path)
+    try:
+        insert_logs(events, conn=conn)
+        insert_threats(threats, conn=conn)
+        save_summary(summary, conn=conn)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_summary(db_path=None, conn=None) -> dict[str, int]:
     """Live aggregate over the stored rows (what ``GET /api/v1/summary`` serves)."""
     own = conn is None
     connection = conn or get_connection(db_path)
     try:
+
         def scalar(sql: str) -> int:
             row = connection.execute(sql).fetchone()
             return int(row[0]) if row else 0
@@ -258,14 +303,15 @@ def get_summary(db_path=None, conn=None) -> Dict[str, int]:
 
 
 def get_threats(
-    ip: Optional[str] = None,
-    severity: Optional[str] = None,
-    limit: Optional[int] = None,
+    ip: str | None = None,
+    severity: str | None = None,
+    limit: int | None = None,
     db_path=None,
     conn=None,
-) -> List[Dict]:
-    clauses: List[str] = []
-    params: List = []
+) -> list[dict]:
+    """Return stored threats filtered by IP and severity, in priority order."""
+    clauses: list[str] = []
+    params: list = []
     if ip:
         clauses.append("ip = ?")
         params.append(ip)
@@ -281,7 +327,8 @@ def get_threats(
     sql += " ORDER BY CASE upper(severity) WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 "
     sql += "WHEN 'MEDIUM' THEN 2 ELSE 3 END, risk_score DESC, id ASC"
     if limit:
-        sql += f" LIMIT {int(limit)}"
+        sql += " LIMIT ?"
+        params.append(int(limit))
 
     own = conn is None
     connection = conn or get_connection(db_path)
@@ -293,19 +340,21 @@ def get_threats(
 
 
 def get_logs(
-    limit: Optional[int] = 200,
-    ip: Optional[str] = None,
+    limit: int | None = 200,
+    ip: str | None = None,
     db_path=None,
     conn=None,
-) -> List[Dict]:
+) -> list[dict]:
+    """Return recent stored log events, optionally filtered by source IP."""
     sql = "SELECT * FROM logs"
-    params: List = []
+    params: list = []
     if ip:
         sql += " WHERE ip = ?"
         params.append(ip)
     sql += " ORDER BY id DESC"
     if limit:
-        sql += f" LIMIT {int(limit)}"
+        sql += " LIMIT ?"
+        params.append(int(limit))
 
     own = conn is None
     connection = conn or get_connection(db_path)
@@ -316,7 +365,8 @@ def get_logs(
             connection.close()
 
 
-def get_previous_summaries(limit: int = 10, db_path=None, conn=None) -> List[Dict]:
+def get_previous_summaries(limit: int = 10, db_path=None, conn=None) -> list[dict]:
+    """Return the most recent persisted analysis snapshots."""
     own = conn is None
     connection = conn or get_connection(db_path)
     try:
@@ -329,7 +379,7 @@ def get_previous_summaries(limit: int = 10, db_path=None, conn=None) -> List[Dic
             connection.close()
 
 
-def get_threat(threat_id, db_path=None, conn=None) -> Optional[Dict]:
+def get_threat(threat_id, db_path=None, conn=None) -> dict | None:
     """Single threat row by id, or ``None`` when it does not exist."""
     own = conn is None
     connection = conn or get_connection(db_path)

@@ -9,9 +9,9 @@ from __future__ import annotations
 import html
 import json
 from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
 
 try:  # package import
     from .alert_manager import (
@@ -99,18 +99,18 @@ _SEVERITY_HEX = {
 # --------------------------------------------------------------------------- #
 # Summary helpers
 # --------------------------------------------------------------------------- #
-def _threat_severity(threat: Dict) -> str:
+def _threat_severity(threat: dict) -> str:
     return normalize_severity(threat.get("severity"), threat.get("risk_score"))
 
 
-def _type_counts(threats: Iterable[Dict]) -> Dict[str, int]:
+def _type_counts(threats: Iterable[dict]) -> dict[str, int]:
     return dict(
         Counter(str(threat.get("type") or "UNKNOWN") for threat in threats or [])
     )
 
 
-def _top_risk_ips(threats: Iterable[Dict], limit: int = 5) -> List[Dict]:
-    best: Dict[str, Dict] = {}
+def _top_risk_ips(threats: Iterable[dict], limit: int = 5) -> list[dict]:
+    best: dict[str, dict] = {}
     per_count: Counter = Counter()
     for threat in threats or []:
         ip = threat.get("ip")
@@ -129,10 +129,10 @@ def _top_risk_ips(threats: Iterable[Dict], limit: int = 5) -> List[Dict]:
 
 
 def build_summary(
-    parsed_events: Optional[Iterable[Dict]] = None,
-    threats: Optional[Iterable[Dict]] = None,
-    counts: Optional[Dict] = None,
-) -> Dict:
+    parsed_events: Iterable[dict] | None = None,
+    threats: Iterable[dict] | None = None,
+    counts: dict | None = None,
+) -> dict:
     """Build the metric dictionary used by reports, the CLI and the API.
 
     Provide either ``parsed_events`` (counts derived) or ``counts`` (e.g. from
@@ -172,7 +172,7 @@ def _bar(percent: float, color: str) -> str:
     )
 
 
-def _cards_html(summary: Dict) -> str:
+def _cards_html(summary: dict) -> str:
     riskiest = (summary.get("top_risk_ips") or [{}])[0]
     cards = [
         ("Total Events", summary.get("total_events", 0), ""),
@@ -202,7 +202,7 @@ def _cards_html(summary: Dict) -> str:
     return '<div class="cards">' + "".join(rendered) + "</div>"
 
 
-def _severity_section(summary: Dict, threats: List[Dict]) -> str:
+def _severity_section(summary: dict, threats: list[dict]) -> str:
     counts = summary.get("severity_counts") or severity_counts(threats)
     total = sum(counts.values()) or 1
     items = []
@@ -217,7 +217,7 @@ def _severity_section(summary: Dict, threats: List[Dict]) -> str:
     return '<div class="distro">' + "".join(items) + "</div>"
 
 
-def _type_section(summary: Dict, threats: List[Dict]) -> str:
+def _type_section(summary: dict, threats: list[dict]) -> str:
     counts = summary.get("threat_types") or _type_counts(threats)
     if not counts:
         return '<div class="empty">No threat types recorded.</div>'
@@ -240,7 +240,7 @@ def _type_section(summary: Dict, threats: List[Dict]) -> str:
     )
 
 
-def _risk_ips_section(summary: Dict) -> str:
+def _risk_ips_section(summary: dict) -> str:
     rows = summary.get("top_risk_ips") or []
     if not rows:
         return '<div class="empty">No risky IPs identified.</div>'
@@ -269,7 +269,7 @@ def _risk_ips_section(summary: Dict) -> str:
     )
 
 
-def _threat_rows(threats: List[Dict]) -> str:
+def _threat_rows(threats: list[dict]) -> str:
     rows = []
     for threat in threats:
         severity = _threat_severity(threat)
@@ -295,7 +295,7 @@ def _threat_rows(threats: List[Dict]) -> str:
 
 
 def generate_html_report(
-    summary_data: Dict, threats: List[Dict], output_filepath: str
+    summary_data: dict, threats: list[dict], output_filepath: str
 ) -> str:
     """Render a standalone executive HTML report and return its path."""
     path = Path(output_filepath)
@@ -307,15 +307,17 @@ def generate_html_report(
         sep=" ", timespec="seconds"
     )
     parts = [
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         "<title>Cybersecurity Log Analysis - Executive Report</title>",
-        f"<style>{CSS}</style></head><body><div class=\"wrap\">",
-        '<header class="top"><div><h1>Cybersecurity Log Analysis</h1>'
-        '<div class="muted" style="color:#94a3b8;font-size:13px">'
-        "Executive threat report</div></div>"
-        f'<div class="meta">Generated: {html.escape(str(generated))}<br>'
-        f"Threats analyzed: {len(threats)}</div></header>",
+        f'<style>{CSS}</style></head><body><div class="wrap">',
+        (
+            '<header class="top"><div><h1>Cybersecurity Log Analysis</h1>'
+            '<div class="muted" style="color:#94a3b8;font-size:13px">'
+            "Executive threat report</div></div>"
+            f'<div class="meta">Generated: {html.escape(str(generated))}<br>'
+            f"Threats analyzed: {len(threats)}</div></header>"
+        ),
         _cards_html(summary),
         "<section><h2>Threat Severity Distribution</h2>",
         _severity_section(summary, threats),
@@ -329,8 +331,7 @@ def generate_html_report(
         "<section><h2>Alert Details</h2>",
         _threat_rows(threats),
         "</section>",
-        '<footer>THREAT-NEXUS &middot; generated by report_generator.py'
-        "</footer>",
+        "<footer>THREAT-NEXUS &middot; generated by report_generator.py</footer>",
         "</div></body></html>",
     ]
     path.write_text("".join(parts), encoding="utf-8")
@@ -341,7 +342,7 @@ def generate_html_report(
 # JSON report
 # --------------------------------------------------------------------------- #
 def generate_json_report(
-    summary_data: Dict, threats: List[Dict], output_filepath: str
+    summary_data: dict, threats: list[dict], output_filepath: str
 ) -> str:
     """Export the analysis as formatted JSON and return the file path."""
     path = Path(output_filepath)
@@ -398,11 +399,11 @@ def generate_json_report(
 # Dispatcher
 # --------------------------------------------------------------------------- #
 def generate_report(
-    summary_data: Dict,
-    threats: List[Dict],
+    summary_data: dict,
+    threats: list[dict],
     output_dir: str = "reports",
     fmt: str = "html",
-    basename: Optional[str] = None,
+    basename: str | None = None,
 ) -> str:
     """Generate an ``html`` or ``json`` report inside ``output_dir``."""
     fmt = (fmt or "html").lower()

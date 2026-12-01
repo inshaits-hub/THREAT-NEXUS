@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from flask import Blueprint, Response, current_app, has_app_context, request
 
@@ -205,7 +205,7 @@ def record_honeypot_hit(ip, details, path=None, notify=None) -> dict:
         "ip": sanitize_field(ip, MAX_IP_LENGTH),
         "severity": "CRITICAL",
         "details": sanitize_field(details, 512),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "risk_score": scoring.compute_score(
             attempts=1, severity="CRITICAL", honeypot=True
         ),
@@ -222,7 +222,7 @@ def record_honeypot_hit(ip, details, path=None, notify=None) -> dict:
                 conn.commit()
             finally:
                 conn.close()
-    except Exception:  # noqa: BLE001 - decoys must still answer like the real thing
+    except Exception:
         log.exception("failed to persist honeypot hit from %s", ip)
         return threat
 
@@ -231,7 +231,7 @@ def record_honeypot_hit(ip, details, path=None, notify=None) -> dict:
     if notify is not None:
         try:
             notify(dict(threat))
-        except Exception:  # noqa: BLE001 - streaming must never break a response
+        except Exception:
             log.exception("failed to stream honeypot hit from %s", ip)
     return threat
 
@@ -257,7 +257,6 @@ def create_honeypot_blueprint() -> Blueprint:
             return Response(_body, mimetype=_ct)
 
         view.__name__ = endpoint
-        bp.add_url_rule(path, endpoint=endpoint, view_func=view,
-                        methods=DECOY_METHODS)
+        bp.add_url_rule(path, endpoint=endpoint, view_func=view, methods=DECOY_METHODS)
 
     return bp

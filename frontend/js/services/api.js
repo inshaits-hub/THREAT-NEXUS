@@ -90,9 +90,14 @@
     var formData = new FormData();
     formData.append("file", file);
 
-    return new Promise(function (resolve, reject) {
+    return window.LogAnalyzer.auth.ensureSession().then(function () {
+      return window.LogAnalyzer.auth.getCsrfToken();
+    }).then(function (csrfToken) {
+      return new Promise(function (resolve, reject) {
       var xhr = new XMLHttpRequest();
       xhr.open("POST", http.BASE_URL + "/upload");
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("X-CSRF-Token", csrfToken);
 
       xhr.upload.addEventListener("progress", function (event) {
         if (!event.lengthComputable || typeof options.onProgress !== "function") {
@@ -112,6 +117,9 @@
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(body);
           return;
+        }
+        if (xhr.status === 401) {
+          window.LogAnalyzer.auth.redirectToLogin();
         }
 
         var message = "Request to /upload failed with HTTP status " + xhr.status;
@@ -147,6 +155,7 @@
       }
 
       xhr.send(formData);
+      });
     });
   }
 
@@ -158,7 +167,14 @@
     var fileStamp = download.formatFileStamp(new Date());
     var filename = "report_" + fileStamp + "." + format;
 
-    return fetch(http.BASE_URL + "/export/report?format=" + encodeURIComponent(format)).then(function (response) {
+    return window.LogAnalyzer.auth.ensureSession().then(function () {
+      return fetch(http.BASE_URL + "/export/report?format=" + encodeURIComponent(format), {
+        credentials: "include"
+      });
+    }).then(function (response) {
+      if (response.status === 401) {
+        window.LogAnalyzer.auth.redirectToLogin();
+      }
       if (!response.ok) {
         return response
           .json()

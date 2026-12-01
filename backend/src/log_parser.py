@@ -19,18 +19,32 @@ and pytest without any coupling.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Any
 
 __all__ = [
+<<<<<<< Updated upstream
     "parse_log_line",
     "parse_lines",
     "parse_text",
     "parse_file",
     "parse_timestamp",
     "event_time",
+<<<<<<< Updated upstream
     "event_destination",
+=======
+=======
+    "event_destination",
+    "event_time",
+    "parse_file",
+    "parse_lines",
+    "parse_log_line",
+    "parse_text",
+    "parse_timestamp",
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
 ]
 
 # --------------------------------------------------------------------------- #
@@ -54,9 +68,9 @@ BARE_DAEMON_RE = re.compile(
 # Combined Log Format (Nginx / Apache). The request target is matched lazily
 # up to the closing quote so encoded *and* raw-space targets both survive.
 WEB_RE = re.compile(
-    r'^(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<timestamp>[^\]]+)\]\s+'
+    r"^(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<timestamp>[^\]]+)\]\s+"
     r'"(?:(?P<method>[A-Z]{3,10})\s+(?P<path>.*?)(?:\s+(?P<protocol>HTTP/[\d.]+))?|-)"\s+'
-    r'(?P<status>\d{3})\s+(?P<bytes>\S+)'
+    r"(?P<status>\d{3})\s+(?P<bytes>\S+)"
     r'(?:\s+"(?P<referrer>[^"]*)")?(?:\s+"(?P<agent>[^"]*)")?\s*$'
 )
 
@@ -110,52 +124,28 @@ _FIREWALL_RE = re.compile(r"\bUFW BLOCK\b|\bDROP\b|iptables", re.IGNORECASE)
 def _naive_utc(dt: datetime) -> datetime:
     """Drop tz info after normalizing to UTC so all times are comparable."""
     if dt.tzinfo is not None:
-        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt.astimezone(UTC).replace(tzinfo=None)
     return dt
 
 
-def parse_timestamp(value, default_year: Optional[int] = None) -> Optional[datetime]:
-    """Parse the timestamp shapes found in the supported log formats.
-
-    Returns a **naive UTC** :class:`datetime` or ``None`` when the value is
-    not recognizable.  Syslog timestamps carry no year, so ``default_year``
-    (defaults to the current year) is injected.
-    """
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return _naive_utc(value)
-
-    text = str(value).strip()
-    if not text:
-        return None
-
-    # Epoch seconds.
-    if re.fullmatch(r"\d{9,11}(\.\d+)?", text):
-        return datetime.fromtimestamp(float(text), tz=timezone.utc).replace(tzinfo=None)
-
-    compact = re.sub(r"\s+", " ", text)
-
-    # ISO-8601 (``2026-09-28T03:05:00``, ``...+00:00``, ``...Z``).
+def _parse_timestamp_formats(compact: str, default_year: int | None) -> datetime | None:
+    """Try supported non-epoch timestamp formats in their precedence order."""
     try:
-        return _naive_utc(datetime.fromisoformat(compact.replace("Z", "+00:00")))
+        return _naive_utc(datetime.fromisoformat(compact))
     except ValueError:
         pass
 
-    # Web access log: ``28/Sep/2026:02:14:07 +0000``.
     try:
         return _naive_utc(datetime.strptime(compact, "%d/%b/%Y:%H:%M:%S %z"))
     except ValueError:
         pass
 
-    # Already year-qualified.
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%b %d %Y %H:%M:%S"):
         try:
             return datetime.strptime(compact, fmt)
         except ValueError:
             continue
 
-    # Syslog / auth.log: ``Sep 28 09:12:01`` (year injected).
     try:
         return datetime.strptime(
             f"{default_year or datetime.now().year} {compact}",
@@ -165,14 +155,47 @@ def parse_timestamp(value, default_year: Optional[int] = None) -> Optional[datet
         return None
 
 
-def event_time(event: Dict) -> Optional[datetime]:
+def parse_timestamp(value: Any, default_year: int | None = None) -> datetime | None:
+    """Parse the timestamp shapes found in the supported log formats.
+
+    Returns a **naive UTC** :class:`datetime` or ``None`` when the value is
+    not recognizable.  Syslog timestamps carry no year, so ``default_year``
+    (defaults to the current year) is injected.
+    """
+    if isinstance(value, datetime):
+        return _naive_utc(value)
+    if value is None:
+        return None
+
+    text = str(value).strip()
+    if not text:
+        return None
+
+    # Epoch seconds.
+    if re.fullmatch(r"\d{9,11}(\.\d+)?", text):
+        try:
+            return _naive_utc(datetime.fromtimestamp(float(text), tz=UTC))
+        except (OSError, OverflowError, ValueError):
+            return None
+
+    compact = re.sub(r"\s+", " ", text)
+    return _parse_timestamp_formats(compact, default_year)
+
+
+def event_time(event: dict[str, Any]) -> datetime | None:
     """Naive-UTC datetime for a normalized event (or ``None``)."""
     if not isinstance(event, dict):
         return None
     return parse_timestamp(event.get("timestamp"))
 
 
+<<<<<<< Updated upstream
 def event_destination(event: Dict) -> Optional[str]:
+=======
+<<<<<<< Updated upstream
+=======
+def event_destination(event: dict[str, Any]) -> str | None:
+>>>>>>> Stashed changes
     """Destination IP (``DST=``) of a firewall record, or ``None``."""
     if not isinstance(event, dict) or event.get("action") != "firewall_block":
         return None
@@ -180,33 +203,32 @@ def event_destination(event: Dict) -> Optional[str]:
     return match.group("ip") if match else None
 
 
+<<<<<<< Updated upstream
+=======
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
 # --------------------------------------------------------------------------- #
 # Event builders
 # --------------------------------------------------------------------------- #
-def _base_event(
-    timestamp,
-    ip,
-    user,
-    action,
-    status_code,
-    raw_line,
-    log_type,
-    **extra,
-) -> Dict:
+def _base_event(**fields: Any) -> dict[str, Any]:
+    """Build the common event fields and retain format-specific extras."""
     event = {
-        "timestamp": timestamp,
-        "ip": ip,
-        "user": user,
-        "action": action,
-        "status_code": status_code,
-        "raw_line": raw_line,
-        "log_type": log_type,
+        key: fields.pop(key)
+        for key in (
+            "timestamp",
+            "ip",
+            "user",
+            "action",
+            "status_code",
+            "raw_line",
+            "log_type",
+        )
     }
-    event.update(extra)
+    event.update(fields)
     return event
 
 
-def _build_auth_event(meta: Dict, raw_line: str) -> Optional[Dict]:
+def _build_auth_event(meta: dict[str, Any], raw_line: str) -> dict[str, Any] | None:
     message = meta.get("message") or ""
     for pattern, action in _AUTH_RULES:
         match = pattern.search(message)
@@ -231,7 +253,7 @@ def _build_auth_event(meta: Dict, raw_line: str) -> Optional[Dict]:
     return None
 
 
-def _build_syslog_event(meta: Dict, raw_line: str) -> Dict:
+def _build_syslog_event(meta: dict[str, Any], raw_line: str) -> dict[str, Any]:
     message = meta.get("message") or ""
     ip = None
     dst_port = None
@@ -262,7 +284,7 @@ def _build_syslog_event(meta: Dict, raw_line: str) -> Dict:
     )
 
 
-def _build_web_event(match: "re.Match[str]", raw_line: str) -> Dict:
+def _build_web_event(match: re.Match[str], raw_line: str) -> dict[str, Any]:
     groups = match.groupdict()
     return _base_event(
         timestamp=groups.get("timestamp"),
@@ -284,7 +306,43 @@ def _build_web_event(match: "re.Match[str]", raw_line: str) -> Dict:
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
-def parse_log_line(line: str) -> Optional[Dict]:
+def _parse_line_formats(text: str, raw: str) -> dict[str, Any] | None:
+    """Dispatch one non-empty line to its matching format-specific parser."""
+    match = SYSLOG_RE.match(text)
+    if match:
+        meta = {
+            "timestamp": match.group("timestamp"),
+            "host": match.group("host"),
+            "process": match.group("process"),
+            "pid": match.group("pid"),
+            "message": match.group("message"),
+        }
+        auth_event = _build_auth_event(meta, raw)
+        return auth_event if auth_event is not None else _build_syslog_event(meta, raw)
+
+    match = BARE_DAEMON_RE.match(text)
+    if match:
+        meta = {
+            "timestamp": None,
+            "host": None,
+            "process": match.group("process"),
+            "pid": match.group("pid"),
+            "message": match.group("message"),
+        }
+        auth_event = _build_auth_event(meta, raw)
+        if auth_event is not None:
+            return auth_event
+
+    match = WEB_RE.match(text)
+    if match:
+        return _build_web_event(match, raw)
+
+    return _build_auth_event(
+        {"timestamp": None, "host": None, "process": None, "message": text}, raw
+    )
+
+
+def parse_log_line(line: str | None) -> dict[str, Any] | None:
     """Identify the format of ``line`` and normalize it.
 
     Returns ``{timestamp, ip, user, action, status_code, raw_line, log_type}``
@@ -299,49 +357,12 @@ def parse_log_line(line: str) -> Optional[Dict]:
     if not text:
         return None
 
-    # 1) auth.log / syslog framed line.
-    match = SYSLOG_RE.match(text)
-    if match:
-        meta = {
-            "timestamp": match.group("timestamp"),
-            "host": match.group("host"),
-            "process": match.group("process"),
-            "pid": match.group("pid"),
-            "message": match.group("message"),
-        }
-        auth_event = _build_auth_event(meta, raw)
-        if auth_event is not None:
-            return auth_event
-        return _build_syslog_event(meta, raw)
-
-    # 2) Daemon prefixed line without syslog header.
-    match = BARE_DAEMON_RE.match(text)
-    if match:
-        meta = {
-            "timestamp": None,
-            "host": None,
-            "process": match.group("process"),
-            "pid": match.group("pid"),
-            "message": match.group("message"),
-        }
-        auth_event = _build_auth_event(meta, raw)
-        if auth_event is not None:
-            return auth_event
-
-    # 3) Web access log.
-    match = WEB_RE.match(text)
-    if match:
-        return _build_web_event(match, raw)
-
-    # 4) Bare SSH/PAM message with no daemon prefix at all.
-    return _build_auth_event(
-        {"timestamp": None, "host": None, "process": None, "message": text}, raw
-    )
+    return _parse_line_formats(text, raw)
 
 
-def parse_lines(lines: Iterable[str]) -> List[Dict]:
+def parse_lines(lines: Iterable[str]) -> list[dict[str, Any]]:
     """Parse an iterable of raw lines, skipping anything unrecognized."""
-    events: List[Dict] = []
+    events: list[dict[str, Any]] = []
     for line in lines:
         event = parse_log_line(line)
         if event is not None:
@@ -349,12 +370,12 @@ def parse_lines(lines: Iterable[str]) -> List[Dict]:
     return events
 
 
-def parse_text(text: str) -> List[Dict]:
+def parse_text(text: str | None) -> list[dict[str, Any]]:
     """Parse a whole document (e.g. an uploaded file's contents)."""
     return parse_lines((text or "").splitlines())
 
 
-def parse_file(filepath: str) -> List[Dict]:
+def parse_file(filepath: str | Path) -> list[dict[str, Any]]:
     """Read ``filepath`` line-by-line and return every parsed event.
 
     Unreadable bytes are replaced instead of raising so partially corrupt

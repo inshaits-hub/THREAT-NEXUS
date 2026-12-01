@@ -22,25 +22,43 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timedelta
-from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import unquote
 
 try:  # package import
+    from .alert_types import title_for
     from .auth_analyzer import FAILURE_ACTIONS, SENSITIVE_ACCOUNTS, failure_events
+<<<<<<< Updated upstream
     from .alert_manager import title_for
     from .log_parser import event_destination, event_time
+=======
+<<<<<<< Updated upstream
+    from .log_parser import event_time
+=======
+    from .log_parser import event_destination, event_time
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
 except ImportError:  # script import (``python src/main.py``)
+    from alert_types import title_for
     from auth_analyzer import FAILURE_ACTIONS, SENSITIVE_ACCOUNTS, failure_events
+<<<<<<< Updated upstream
     from alert_manager import title_for
     from log_parser import event_destination, event_time
+=======
+<<<<<<< Updated upstream
+    from log_parser import event_time
+=======
+    from log_parser import event_destination, event_time
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
 
 BRUTE_FORCE_WINDOW_SECONDS = 60
 DEFAULT_THRESHOLD = 5
 DEFAULT_SPIKE_THRESHOLD = 60  # requests per minute
 DEFAULT_WEB_SCAN_THRESHOLD = 20  # distinct paths per 60s
 DEFAULT_PORT_SCAN_THRESHOLD = 10  # distinct destination ports per 60s
-OFF_HOURS = range(0, 6)  # 00:00 - 05:59
+OFF_HOURS = range(6)  # 00:00 - 05:59
 
 ADMIN_PATH_RE = re.compile(
     r"^/(?:admin|wp-admin|wp-login|phpmyadmin|pma|manager|console|dashboard|"
@@ -48,30 +66,32 @@ ADMIN_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 
-EXPLOIT_PATTERNS: Dict[str, List["re.Pattern[str]"]] = {
+EXPLOIT_PATTERNS: dict[str, list[re.Pattern[str]]] = {
     "SQL_INJECTION": [
-        re.compile(r"union\s+(?:all\s+)?select", re.I),
-        re.compile(r"or\s+'?1'?\s*=\s*'?1'?", re.I),
-        re.compile(r"(?:'|\")\s*or\s+\d+\s*=\s*\d+", re.I),
-        re.compile(r"information_schema", re.I),
-        re.compile(r"\bsleep\s*\(\s*\d", re.I),
-        re.compile(r"benchmark\s*\(", re.I),
-        re.compile(r"\b(?:drop|truncate)\s+table\b", re.I),
-        re.compile(r"\b(?:extractvalue|updatexml)\s*\(", re.I),
+        re.compile(r"union\s+(?:all\s+)?select", re.IGNORECASE),
+        re.compile(r"or\s+'?1'?\s*=\s*'?1'?", re.IGNORECASE),
+        re.compile(r"(?:'|\")\s*or\s+\d+\s*=\s*\d+", re.IGNORECASE),
+        re.compile(r"information_schema", re.IGNORECASE),
+        re.compile(r"\bsleep\s*\(\s*\d", re.IGNORECASE),
+        re.compile(r"benchmark\s*\(", re.IGNORECASE),
+        re.compile(r"\b(?:drop|truncate)\s+table\b", re.IGNORECASE),
+        re.compile(r"\b(?:extractvalue|updatexml)\s*\(", re.IGNORECASE),
     ],
     "XSS_ATTEMPT": [
-        re.compile(r"<\s*script", re.I),
-        re.compile(r"javascript\s*:", re.I),
-        re.compile(r"\bon(?:error|load|click|mouseover|focus|submit)\s*=", re.I),
-        re.compile(r"<\s*iframe", re.I),
-        re.compile(r"alert\s*\(", re.I),
-        re.compile(r"document\s*\.\s*cookie", re.I),
+        re.compile(r"<\s*script", re.IGNORECASE),
+        re.compile(r"javascript\s*:", re.IGNORECASE),
+        re.compile(
+            r"\bon(?:error|load|click|mouseover|focus|submit)\s*=", re.IGNORECASE
+        ),
+        re.compile(r"<\s*iframe", re.IGNORECASE),
+        re.compile(r"alert\s*\(", re.IGNORECASE),
+        re.compile(r"document\s*\.\s*cookie", re.IGNORECASE),
     ],
     "DIRECTORY_TRAVERSAL": [
         re.compile(r"\.\./"),
         re.compile(r"\.\.\\"),
         re.compile(r"/etc/(?:passwd|shadow|sudoers)"),
-        re.compile(r"c:\\windows\\", re.I),
+        re.compile(r"c:\\windows\\", re.IGNORECASE),
         re.compile(r"(?:^|/)(?:boot|win)\.ini"),
         re.compile(r"/proc/self/environ"),
     ],
@@ -111,14 +131,14 @@ DEFAULT_DECAY_LAMBDA = math.log(2) / 24
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-def _timeline(events: Iterable[Dict]) -> List[Tuple[Dict, datetime]]:
+def _timeline(events: Iterable[dict]) -> list[tuple[dict, datetime]]:
     """Pair each event with a monotonic datetime.
 
     Events without a parseable timestamp fall back to +1s steps so window
     algorithms still behave deterministically on header-less captures.
     """
-    timeline: List[Tuple[Dict, datetime]] = []
-    last: Optional[datetime] = None
+    timeline: list[tuple[dict, datetime]] = []
+    last: datetime | None = None
     for index, event in enumerate(events):
         moment = event_time(event)
         if moment is None:
@@ -134,21 +154,23 @@ def _timeline(events: Iterable[Dict]) -> List[Tuple[Dict, datetime]]:
 
 def _threat(
     kind: str, ip, severity: str, details: str, moment: datetime, attempts: int = 1
-) -> Dict:
+) -> dict:
     """Build a threat record. ``attempts`` is how many log events fed the rule."""
     return {
         "type": kind,
         "ip": ip,
         "severity": severity,
         "details": details,
-        "timestamp": moment.isoformat(sep=" ") if isinstance(moment, datetime) else str(moment),
+        "timestamp": (
+            moment.isoformat(sep=" ") if isinstance(moment, datetime) else str(moment)
+        ),
         "risk_score": 0,
         "risk_factors": [],
         "attempts": max(1, int(attempts)),
     }
 
 
-def matched_exploit(event: Dict) -> Tuple[Optional[str], Optional[str]]:
+def matched_exploit(event: dict) -> tuple[str | None, str | None]:
     """Return ``(category, matched_text)`` if the request carries an attack pattern."""
     if event.get("log_type") != "web":
         return None, None
@@ -164,15 +186,15 @@ def matched_exploit(event: Dict) -> Tuple[Optional[str], Optional[str]]:
 # --------------------------------------------------------------------------- #
 # Rule 1: SSH brute-force
 # --------------------------------------------------------------------------- #
-def _detect_brute_force(timeline, threshold: int) -> List[Dict]:
+def _detect_brute_force(timeline, threshold: int) -> list[dict]:
     window = timedelta(seconds=BRUTE_FORCE_WINDOW_SECONDS)
-    failures_by_ip: Dict[str, List[Tuple[datetime, Dict]]] = defaultdict(list)
+    failures_by_ip: dict[str, list[tuple[datetime, dict]]] = defaultdict(list)
     for event, moment in timeline:
         if event.get("action") in FAILURE_ACTIONS and event.get("ip"):
             failures_by_ip[event["ip"]].append((moment, event))
 
-    threats: List[Dict] = []
-    bursts_by_ip: Dict[str, List[Tuple[datetime, datetime, int]]] = defaultdict(list)
+    threats: list[dict] = []
+    bursts_by_ip: dict[str, list[tuple[datetime, datetime, int]]] = defaultdict(list)
 
     for ip, items in failures_by_ip.items():
         items.sort(key=lambda pair: pair[0])
@@ -183,10 +205,18 @@ def _detect_brute_force(timeline, threshold: int) -> List[Dict]:
                 start += 1
             count = end - start + 1
             if count > threshold and start > last_alerted:
+<<<<<<< Updated upstream
                 segment = items[start:end + 1]
+=======
+                segment = items[start : end + 1]
+<<<<<<< Updated upstream
+>>>>>>> Stashed changes
                 users = Counter(
                     (event.get("user") or "?") for _, event in segment
                 )
+=======
+                users = Counter((event.get("user") or "?") for _, event in segment)
+>>>>>>> Stashed changes
                 top_users = ", ".join(name for name, _ in users.most_common(3))
                 severity = (
                     "CRITICAL" if count >= max(threshold * 3, threshold + 5) else "HIGH"
@@ -235,8 +265,8 @@ def _detect_brute_force(timeline, threshold: int) -> List[Dict]:
 # --------------------------------------------------------------------------- #
 # Rule 2: web exploits
 # --------------------------------------------------------------------------- #
-def _detect_web_exploits(timeline) -> List[Dict]:
-    threats: List[Dict] = []
+def _detect_web_exploits(timeline) -> list[dict]:
+    threats: list[dict] = []
     for event, moment in timeline:
         if event.get("log_type") != "web" or not event.get("ip"):
             continue
@@ -264,8 +294,8 @@ def _detect_web_exploits(timeline) -> List[Dict]:
 # --------------------------------------------------------------------------- #
 # Rule 3: anomalies (traffic spikes + off-hour admin activity)
 # --------------------------------------------------------------------------- #
-def _detect_anomalies(timeline, spike_threshold: int) -> List[Dict]:
-    threats: List[Dict] = []
+def _detect_anomalies(timeline, spike_threshold: int) -> list[dict]:
+    threats: list[dict] = []
 
     buckets: Counter = Counter()
     for event, moment in timeline:
@@ -324,12 +354,12 @@ def _detect_anomalies(timeline, spike_threshold: int) -> List[Dict]:
 # --------------------------------------------------------------------------- #
 # Rule 4: scans
 # --------------------------------------------------------------------------- #
-def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> List[Dict]:
-    threats: List[Dict] = []
+def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> list[dict]:
+    threats: list[dict] = []
     window = timedelta(seconds=BRUTE_FORCE_WINDOW_SECONDS)
 
-    paths_by_ip: Dict[str, List[Tuple[datetime, Dict]]] = defaultdict(list)
-    ports_by_ip: Dict[str, List[Tuple[datetime, Dict]]] = defaultdict(list)
+    paths_by_ip: dict[str, list[tuple[datetime, dict]]] = defaultdict(list)
+    ports_by_ip: dict[str, list[tuple[datetime, dict]]] = defaultdict(list)
     for event, moment in timeline:
         ip = event.get("ip")
         if not ip:
@@ -346,7 +376,15 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> List[Dic
         for end in range(len(items)):
             while items[end][0] - items[start][0] > window:
                 start += 1
+<<<<<<< Updated upstream
             distinct = len({event.get("path") for _, event in items[start:end + 1]})
+=======
+<<<<<<< Updated upstream
+            distinct = len({event.get("path") for _m, event in items[start : end + 1]})
+=======
+            distinct = len({event.get("path") for _, event in items[start : end + 1]})
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
             if distinct > web_threshold and start > last_alerted:
                 severity = "HIGH" if distinct > web_threshold * 3 else "MEDIUM"
                 threats.append(
@@ -370,7 +408,15 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> List[Dic
             while items[end][0] - items[start][0] > window:
                 start += 1
             distinct = len(
+<<<<<<< Updated upstream
                 {event.get("dst_port") for _, event in items[start:end + 1]}
+=======
+<<<<<<< Updated upstream
+                {event.get("dst_port") for _m, event in items[start : end + 1]}
+=======
+                {event.get("dst_port") for _, event in items[start : end + 1]}
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
             )
             if distinct > port_threshold and start > last_alerted:
                 threats.append(
@@ -392,6 +438,7 @@ def _detect_scans(timeline, web_threshold: int, port_threshold: int) -> List[Dic
 # --------------------------------------------------------------------------- #
 # Rule 5: IP reputation scoring (0 - 100, explainable, time-decayed)
 # --------------------------------------------------------------------------- #
+<<<<<<< Updated upstream
 def validate_decay_lambda(decay_lambda) -> float:
     """Return ``decay_lambda`` as a float; negative, NaN, infinite or non-numeric raise."""
     try:
@@ -402,6 +449,32 @@ def validate_decay_lambda(decay_lambda) -> float:
         raise ValueError(f"decay lambda must be a finite number >= 0, got {decay_lambda!r}")
     return value
 
+=======
+<<<<<<< Updated upstream
+def compute_ip_risk_scores(events: Iterable[Dict], threats: Iterable[Dict]) -> Dict[str, int]:
+    """Dynamic per-IP risk score: cumulative flag severity + attempt frequency.
+
+    * each distinct rule type fired for an IP adds its weight (repeats of the
+      same rule do not stack),
+    * failed logins add up to +25,
+    * requests carrying exploit patterns add up to +15,
+    * the final score is clamped to 0-100.
+=======
+def validate_decay_lambda(decay_lambda) -> float:
+    """Return ``decay_lambda`` as a float; negative, NaN, infinite or non-numeric raise."""
+    try:
+        value = float(decay_lambda)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"decay lambda must be a number, got {decay_lambda!r}"
+        ) from exc
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(
+            f"decay lambda must be a finite number >= 0, got {decay_lambda!r}"
+        )
+    return value
+
+>>>>>>> Stashed changes
 
 def parse_honeypot_ips(value) -> frozenset:
     """Parse ``HONEYPOT_IPS`` (comma separated string or iterable) into a set."""
@@ -413,11 +486,19 @@ def parse_honeypot_ips(value) -> frozenset:
 
 
 def explain_ip_risk_scores(
+<<<<<<< Updated upstream
     events: Iterable[Dict],
     threats: Iterable[Dict],
     decay_lambda: float = DEFAULT_DECAY_LAMBDA,
     honeypot_ips=None,
 ) -> Dict[str, Dict]:
+=======
+    events: Iterable[dict],
+    threats: Iterable[dict],
+    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
+    honeypot_ips=None,
+) -> dict[str, dict]:
+>>>>>>> Stashed changes
     """Per-IP 0-100 risk score with the factors that produced it.
 
     ``base = min(100, frequency_points + severity_points + honeypot_bonus)``
@@ -438,16 +519,30 @@ def explain_ip_risk_scores(
     "severity_points", "honeypot_bonus", "decay_factor",
     "hours_since_last_event", "last_event", "factors": [...]}}`` where every
     factor is ``{"factor", "points", "detail"}``. IPs scoring 0 are omitted.
+<<<<<<< Updated upstream
+=======
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
     """
     decay_lambda = validate_decay_lambda(decay_lambda)
     honeypots = parse_honeypot_ips(honeypot_ips)
     events = list(events)
     threats = list(threats)
 
+<<<<<<< Updated upstream
     rules: Dict[str, Dict[str, int]] = defaultdict(dict)
     last_seen: Dict[str, datetime] = {}
     honeypot_hits: Dict[str, set] = defaultdict(set)
     newest: Optional[datetime] = None
+=======
+<<<<<<< Updated upstream
+    weighted: Dict[Tuple[str, str], int] = {}
+=======
+    rules: dict[str, dict[str, int]] = defaultdict(dict)
+    last_seen: dict[str, datetime] = {}
+    honeypot_hits: dict[str, set] = defaultdict(set)
+    newest: datetime | None = None
+>>>>>>> Stashed changes
 
     def observe(ip, moment) -> None:
         nonlocal newest
@@ -458,6 +553,10 @@ def explain_ip_risk_scores(
         if newest is None or moment > newest:
             newest = moment
 
+<<<<<<< Updated upstream
+=======
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
     for threat in threats:
         ip = threat.get("ip")
         if not ip:
@@ -484,10 +583,26 @@ def explain_ip_risk_scores(
         if matched_exploit(event)[0] is not None and event.get("ip"):
             exploits[event["ip"]] += 1
 
+<<<<<<< Updated upstream
     results: Dict[str, Dict] = {}
     candidates = set(rules) | set(failures) | set(exploits) | set(honeypot_hits)
     for ip in sorted(candidates):
         factors: List[Dict] = []
+=======
+<<<<<<< Updated upstream
+    scores: Dict[str, int] = {}
+    for ip in set(base) | set(failures) | set(exploits):
+        score = base[ip] + min(25, failures[ip] * 2) + min(15, exploits[ip])
+        score = max(0, min(100, score))
+        if score > 0:
+            scores[ip] = score
+    return scores
+=======
+    results: dict[str, dict] = {}
+    candidates = set(rules) | set(failures) | set(exploits) | set(honeypot_hits)
+    for ip in sorted(candidates):
+        factors: list[dict] = []
+>>>>>>> Stashed changes
         severity_points = 0
         for kind, weight in sorted(
             rules[ip].items(), key=lambda pair: (-pair[1], str(pair[0]))
@@ -579,6 +694,7 @@ def explain_ip_risk_scores(
 
 
 def compute_ip_risk_scores(
+<<<<<<< Updated upstream
     events: Iterable[Dict],
     threats: Iterable[Dict],
     decay_lambda: float = DEFAULT_DECAY_LAMBDA,
@@ -587,20 +703,40 @@ def compute_ip_risk_scores(
     """Dynamic per-IP risk score ``{ip: 0-100}``; see :func:`explain_ip_risk_scores`."""
     explained = explain_ip_risk_scores(events, threats, decay_lambda, honeypot_ips)
     return {ip: entry["score"] for ip, entry in explained.items()}
+=======
+    events: Iterable[dict],
+    threats: Iterable[dict],
+    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
+    honeypot_ips=None,
+) -> dict[str, int]:
+    """Dynamic per-IP risk score ``{ip: 0-100}``; see :func:`explain_ip_risk_scores`."""
+    explained = explain_ip_risk_scores(events, threats, decay_lambda, honeypot_ips)
+    return {ip: entry["score"] for ip, entry in explained.items()}
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
 
 
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 def detect_threats(
-    events: List[Dict],
+    events: list[dict],
     threshold: int = DEFAULT_THRESHOLD,
     spike_threshold: int = DEFAULT_SPIKE_THRESHOLD,
     web_scan_threshold: int = DEFAULT_WEB_SCAN_THRESHOLD,
     port_scan_threshold: int = DEFAULT_PORT_SCAN_THRESHOLD,
+<<<<<<< Updated upstream
     decay_lambda: float = DEFAULT_DECAY_LAMBDA,
     honeypot_ips=None,
+=======
+<<<<<<< Updated upstream
+>>>>>>> Stashed changes
 ) -> List[Dict]:
+=======
+    decay_lambda: float = DEFAULT_DECAY_LAMBDA,
+    honeypot_ips=None,
+) -> list[dict]:
+>>>>>>> Stashed changes
     """Run every heuristic rule over ``events``.
 
     Returns threat records shaped like::
@@ -613,7 +749,7 @@ def detect_threats(
     """
     timeline = _timeline(events)
 
-    threats: List[Dict] = []
+    threats: list[dict] = []
     threats.extend(_detect_brute_force(timeline, max(threshold, 0)))
     threats.extend(_detect_web_exploits(timeline))
     threats.extend(_detect_anomalies(timeline, spike_threshold))

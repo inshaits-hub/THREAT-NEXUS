@@ -6,10 +6,12 @@ import json
 
 def _upload(client, lines, filename="sample.log"):
     content = "\n".join(lines).encode("utf-8")
+    csrf_token = client.get("/api/v1/auth/csrf").get_json()["csrf_token"]
     return client.post(
         "/api/v1/upload",
         data={"file": (io.BytesIO(content), filename)},
         content_type="multipart/form-data",
+        headers={"X-CSRF-Token": csrf_token},
     )
 
 
@@ -156,26 +158,33 @@ def test_export_rejects_unknown_format(client):
 
 
 def test_upload_requires_file_field(client):
-    response = client.post("/api/v1/upload", data={})
+    csrf_token = client.get("/api/v1/auth/csrf").get_json()["csrf_token"]
+    response = client.post(
+        "/api/v1/upload", data={}, headers={"X-CSRF-Token": csrf_token}
+    )
     assert response.status_code == 400
     assert response.get_json()["status"] == "error"
 
 
 def test_upload_rejects_unsupported_extension(client):
+    csrf_token = client.get("/api/v1/auth/csrf").get_json()["csrf_token"]
     response = client.post(
         "/api/v1/upload",
         data={"file": (io.BytesIO(b"MZ..."), "malware.exe")},
         content_type="multipart/form-data",
+        headers={"X-CSRF-Token": csrf_token},
     )
     assert response.status_code == 400
     assert "Unsupported" in response.get_json()["message"]
 
 
 def test_upload_rejects_empty_file(client):
+    csrf_token = client.get("/api/v1/auth/csrf").get_json()["csrf_token"]
     response = client.post(
         "/api/v1/upload",
         data={"file": (io.BytesIO(b""), "empty.log")},
         content_type="multipart/form-data",
+        headers={"X-CSRF-Token": csrf_token},
     )
     assert response.status_code == 400
 
@@ -198,9 +207,24 @@ def test_stats_endpoint(client, brute_lines):
     assert data["recent_summaries"]
 
 
-def test_cors_headers_present(client):
-    response = client.get("/api/v1/summary")
-    assert response.headers.get("Access-Control-Allow-Origin") == "*"
+
+def test_cors_allows_configured_origin(client):
+    response = client.get(
+        "/api/v1/summary",
+        headers={"Origin": "http://localhost:3000"},
+    )
+    assert response.headers.get("Access-Control-Allow-Origin") == (
+        "http://localhost:3000"
+    )
+    assert response.headers.get("Vary") == "Origin"
+
+
+def test_cors_rejects_unconfigured_origin(client):
+    response = client.get(
+        "/api/v1/summary",
+        headers={"Origin": "https://untrusted.example"},
+    )
+    assert response.headers.get("Access-Control-Allow-Origin") is None
 
 
 def test_unknown_endpoint_returns_json_404(client):

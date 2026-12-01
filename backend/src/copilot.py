@@ -22,21 +22,43 @@ from __future__ import annotations
 
 import ipaddress
 import re
+<<<<<<< Updated upstream
 from typing import Dict, List, Optional
+<<<<<<< Updated upstream
 PLACEHOLDER = "<ATTACKER_IP>"
+=======
+
+=======
+
+PLACEHOLDER = "<ATTACKER_IP>"
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
 try:  # package import
-    from .alert_manager import normalize_severity, title_for
+    from .alert_types import normalize_severity, title_for
 except ImportError:  # script import (``python src/main.py``)
-    from alert_manager import normalize_severity, title_for
+    from alert_types import normalize_severity, title_for
 
 __all__ = [
+<<<<<<< Updated upstream
     "analyze",
     "explain",
     "remediate",
     "build_playbook",
     "generate_copilot_output",
+<<<<<<< Updated upstream
     "TEMPLATES",
     "PLACEHOLDER",
+=======
+=======
+    "PLACEHOLDER",
+    "TEMPLATES",
+    "analyze",
+    "build_playbook",
+    "explain",
+    "generate_copilot_output",
+    "remediate",
+>>>>>>> Stashed changes
+>>>>>>> Stashed changes
 ]
 #: Each rule type gets reasoning + playbook steps + command *templates*.
 #: ``{ip}`` is filled only after validation (see ``_safe_ip``).
@@ -182,8 +204,7 @@ _RULES = {
     },
     "UNKNOWN": {
         "summary": (
-            "Alert raised for {ip} by rule '{rule}' with severity "
-            "{severity}."
+            "Alert raised for {ip} by rule '{rule}' with severity " "{severity}."
         ),
         "steps": [
             "Inspect the raw alert details and related log lines.",
@@ -209,7 +230,7 @@ def _rule_for(threat_type) -> dict:
     return _RULES.get(threat_type, _RULES["UNKNOWN"])
 
 
-def _safe_ip(value) -> Optional[str]:
+def _safe_ip(value) -> str | None:
     """Return the IP if it is syntactically valid, else ``None``.
 
     This is the only gate before an IP reaches a command string.
@@ -222,7 +243,7 @@ def _safe_ip(value) -> Optional[str]:
         return None
 
 
-def _first_match_ip(threat: dict) -> Optional[str]:
+def _first_match_ip(threat: dict) -> str | None:
     """Pull a candidate IP out of free-text details (best effort)."""
     details = str(threat.get("details") or "")
     for token in re.findall(r"\b[0-9A-Fa-f:.]{2,45}\b", details):
@@ -232,7 +253,7 @@ def _first_match_ip(threat: dict) -> Optional[str]:
     return None
 
 
-def _resolve_ip(threat: dict) -> Optional[str]:
+def _resolve_ip(threat: dict) -> str | None:
     """Single source of truth for the alert's IP.
 
     * ``ip`` (or ``source_ip``) present and valid -> use it.
@@ -295,7 +316,7 @@ def remediate(threat: dict) -> dict:
     codebase; the operator reviews and runs (or rejects) each command.
     """
     rule = _rule_for(threat.get("type"))
-    warnings: List[str] = []
+    warnings: list[str] = []
 
     raw_ip = threat.get("ip") or threat.get("source_ip")
     ip = _resolve_ip(threat)
@@ -311,9 +332,7 @@ def remediate(threat: dict) -> dict:
             )
         ip = "<ATTACKER_IP>"
 
-    commands = [
-        template.format(ip=ip) for template in rule.get("commands", [])
-    ]
+    commands = [template.format(ip=ip) for template in rule.get("commands", [])]
     return {
         "steps": list(rule.get("steps", [])),
         "commands": commands,
@@ -335,7 +354,7 @@ def build_playbook(threat: dict) -> dict:
     }
 
 
-def generate_copilot_output(alert: dict) -> Dict[str, object]:
+def generate_copilot_output(alert: dict) -> dict[str, object]:
     """Compatibility wrapper for the old ``barira_dev`` API.
 
     Returns the flat shape ``{explanation, remediation, auto_applied}``

@@ -173,6 +173,7 @@ def test_parse_cron_syslog_line():
         "",
         "   ",
         "\n",
+        None,
         "this is not a log line at all",
         "2026-09-28 totally unrelated debug output",
     ],
@@ -217,6 +218,9 @@ def test_parse_timestamp_iso_and_invalid():
     assert log_parser.parse_timestamp("2026-09-28T03:05:00") == datetime(
         2026, 9, 28, 3, 5, 0
     )
+    assert log_parser.parse_timestamp("2026-09-28T03:05:00Z") == datetime(
+        2026, 9, 28, 3, 5, 0
+    )
     assert log_parser.parse_timestamp("not-a-date") is None
     assert log_parser.parse_timestamp(None) is None
     assert log_parser.parse_timestamp("") is None
@@ -228,3 +232,8 @@ def test_event_time_helper():
     )
     assert log_parser.event_time(event) == datetime(2026, 9, 28, 12, 0, 1)
     assert log_parser.event_time({}) is None
+
+
+def test_parse_timestamp_epoch_and_out_of_range_value():
+    assert log_parser.parse_timestamp("1696118400") == datetime(2023, 10, 1)
+    assert log_parser.parse_timestamp("99999999999") is None
