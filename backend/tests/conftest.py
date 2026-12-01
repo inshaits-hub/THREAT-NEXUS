@@ -99,13 +99,46 @@ def clean_events():
     return log_parser.parse_lines(lines)
 
 
+
 @pytest.fixture
-def client(tmp_path):
-    """Flask test client backed by a throwaway SQLite DB and reports folder."""
+def app(tmp_path):
+    """Create an isolated Flask app for each test."""
     from src.app import create_app
 
     application = create_app(
-        db_path=tmp_path / "api.db", reports_dir=tmp_path / "reports"
+        db_path=tmp_path / "api.db",
+        reports_dir=tmp_path / "reports",
     )
     application.config["TESTING"] = True
-    return application.test_client()
+    return application
+
+
+@pytest.fixture
+def client(app):
+    """Provide a test client backed by an isolated Flask application."""
+    return app.test_client()
+
+
+@pytest.fixture
+def auth_event_factory():
+    """Build normalized authentication events for unit tests."""
+
+    def _make_event(
+        action,
+        ip="192.168.1.10",
+        user="alice",
+        timestamp=None,
+        **extra,
+    ):
+        event = {
+            "action": action,
+            "ip": ip,
+            "user": user,
+            "timestamp": timestamp,
+            "raw_line": "",
+            "log_type": "auth",
+        }
+        event.update(extra)
+        return event
+
+    return _make_event
