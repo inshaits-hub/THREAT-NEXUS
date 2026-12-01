@@ -88,14 +88,47 @@
     };
   }
 
+  var STATUS_ORDER = ["OPEN", "INVESTIGATING", "RESOLVED", "FALSE_POSITIVE"];
+
+  var STATUS_LABELS = {
+    OPEN: "Open",
+    INVESTIGATING: "Investigating",
+    RESOLVED: "Resolved",
+    FALSE_POSITIVE: "False positive"
+  };
+
+  var STATUS_CSS_CLASS = {
+    OPEN: "sev-info",
+    INVESTIGATING: "sev-medium",
+    RESOLVED: "sev-success",
+    FALSE_POSITIVE: "sev-neutral"
+  };
+
+  function normalizeStatus(status) {
+    var key = String(status || "OPEN").trim().toUpperCase();
+    return STATUS_LABELS[key] ? key : "OPEN";
+  }
+
+  function buildStatusPill(status) {
+    var key = normalizeStatus(status);
+    var pill = document.createElement("span");
+    pill.className = "badge " + (STATUS_CSS_CLASS[key] || "sev-neutral");
+    pill.textContent = STATUS_LABELS[key];
+    return pill;
+  }
+
   window.LogAnalyzer.ui.severity = {
     ORDER: ORDER,
     LABELS: LABELS,
     DOT_HEX: DOT_HEX,
     CSS_CLASS: CSS_CLASS,
+    STATUS_ORDER: STATUS_ORDER,
+    STATUS_LABELS: STATUS_LABELS,
+    normalizeStatus: normalizeStatus,
     buildDot: buildDot,
     buildTableIndicator: buildTableIndicator,
     buildPill: buildPill,
+    buildStatusPill: buildStatusPill,
     getPanelHeaderMeta: getPanelHeaderMeta
   };
 })();

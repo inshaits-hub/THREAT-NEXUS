@@ -26,7 +26,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, Response, jsonify, request, send_file
 from flask_socketio import SocketIO
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -184,7 +184,7 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
     def add_cors_headers(response):
         response.headers["Access-Control-Allow-Origin"] = "*"
         response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
-        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, OPTIONS"
         return response
 
     # ------------------------------------------------------ honeypot decoys
@@ -317,6 +317,7 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
     def threats():
         ip = request.args.get("ip", type=str)
         severity = request.args.get("severity", type=str)
+        status = request.args.get("status", type=str)
         limit = request.args.get("limit", default=None, type=int)
 
         if severity:
@@ -327,7 +328,14 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
                 )
             severity = alert_manager.normalize_severity(token)
 
-        rows = database.get_threats(ip=ip, severity=severity, limit=limit)
+        if status:
+            status_token = status.strip().upper()
+            if status_token not in database.VALID_THREAT_STATUSES:
+                allowed = ", ".join(database.VALID_THREAT_STATUSES)
+                return _error(f"Invalid status. Use {allowed}.", 400)
+            status = status_token
+
+        rows = database.get_threats(ip=ip, severity=severity, status=status, limit=limit)
         payload = []
 
         for row in rows:
@@ -353,6 +361,10 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
                 lam=_decay_lambda(),
             )
 
+            row_status = str(row.get("status") or database.DEFAULT_THREAT_STATUS).upper()
+            if row_status not in database.VALID_THREAT_STATUSES:
+                row_status = database.DEFAULT_THREAT_STATUS
+
             payload.append(
                 {
                     "id": row.get("id"),
@@ -370,12 +382,100 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
                     "score": factors["score"],
                     "decayed_score": factors["decayed_score"],
                     "score_factors": factors,
+                    "status": row_status,
+                    "notes": row.get("notes") or "",
+                    "updated_at": row.get("updated_at"),
                 }
             )
 
         return jsonify(payload)
 
+    @app.patch("/api/v1/threats/<int:threat_id>")
+    def update_threat_triage(threat_id: int):
+        """Update analyst triage status and/or notes for one threat."""
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return _error("JSON request body is required.", 400)
+
+        has_status = "status" in body and body["status"] is not None
+        has_notes = "notes" in body and body["notes"] is not None
+        if not has_status and not has_notes:
+            return _error("Provide 'status' and/or 'notes' to update.", 400)
+
+        next_status = None
+        if has_status:
+            if not isinstance(body["status"], str):
+                return _error("Field 'status' must be a string.", 400)
+            token = body["status"].strip().upper()
+            if token not in database.VALID_THREAT_STATUSES:
+                allowed = ", ".join(database.VALID_THREAT_STATUSES)
+                return _error(f"Invalid status. Use {allowed}.", 400)
+            next_status = token
+
+        next_notes = None
+        if has_notes:
+            if not isinstance(body["notes"], str):
+                return _error("Field 'notes' must be a string.", 400)
+            cleaned = "".join(
+                ch for ch in body["notes"] if ch in ("\n", "\t") or ord(ch) >= 32
+            ).strip()
+            if len(cleaned) > 1000:
+                return _error("Field 'notes' must be 1000 characters or fewer.", 400)
+            next_notes = cleaned
+
+        updated = database.update_threat_triage(
+            threat_id, status=next_status, notes=next_notes
+        )
+        if updated is None:
+            return _error(f"Threat {threat_id} not found.", 404)
+
+        return jsonify(
+            {
+                "id": updated.get("id"),
+                "type": updated.get("type"),
+                "ip": updated.get("ip"),
+                "severity": alert_manager.normalize_severity(
+                    updated.get("severity"), updated.get("risk_score")
+                ),
+                "status": (updated.get("status") or database.DEFAULT_THREAT_STATUS).upper(),
+                "notes": updated.get("notes") or "",
+                "updated_at": updated.get("updated_at"),
+            }
+        )
+
     # ---------------------------------------------------------------- copilot
+    @app.get("/api/v1/copilot/blocklist")
+    def copilot_blocklist():
+        """Build a deduplicated, review-only firewall blocklist for active threats."""
+        severity = request.args.get("severity", type=str)
+        fmt = (request.args.get("format") or "json").strip().lower()
+        if fmt not in {"json", "ufw"}:
+            return _error("Invalid format. Use ?format=json or ?format=ufw.", 400)
+
+        min_severity = None
+        if severity:
+            token = severity.strip().upper()
+            if token not in SEVERITY_QUERY_VALUES:
+                return _error(
+                    "Invalid severity. Use CRITICAL, HIGH, MED/MEDIUM or LOW.", 400
+                )
+            min_severity = alert_manager.normalize_severity(token)
+
+        rows = database.get_threats()
+        blocklist = copilot.build_blocklist(rows, min_severity=min_severity)
+        if fmt == "ufw":
+            script = copilot.format_blocklist_script(blocklist)
+            return Response(
+                script,
+                mimetype="text/plain; charset=utf-8",
+                headers={
+                    "Content-Disposition": (
+                        "attachment; filename=threatnexus_blocklist.sh"
+                    )
+                },
+            )
+        return jsonify(blocklist)
+
     @app.get("/api/v1/copilot/<int:threat_id>")
     @limiter.limit(os.environ.get("COPILOT_RATE_LIMIT", "60 per minute"))
     def threat_playbook(threat_id: int):
@@ -384,6 +484,80 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
         if row is None:
             return _error(f"Threat {threat_id} not found.", 404)
         return jsonify({"threat_id": threat_id, **copilot.build_playbook(row)})
+
+    # ------------------------------------------------------------------ hosts
+    @app.get("/api/v1/hosts/<path:ip>")
+    def host_dossier(ip: str):
+        """Return aggregated threats and log-event summary for one source IP."""
+        safe_ip = copilot._safe_ip(ip)
+        if safe_ip is None:
+            return _error("Invalid IP address.", 400)
+
+        host_threats = database.get_threats(ip=safe_ip)
+        host_events = database.get_logs(limit=500, ip=safe_ip)
+        if not host_threats and not host_events:
+            return _error(f"No threats or events found for {safe_ip}.", 404)
+
+        status_counts = {name: 0 for name in database.VALID_THREAT_STATUSES}
+        rule_types = []
+        max_risk = 0
+        best_rank = 99
+        highest_severity = "LOW"
+        for row in host_threats:
+            row_status = str(
+                row.get("status") or database.DEFAULT_THREAT_STATUS
+            ).upper()
+            if row_status not in status_counts:
+                row_status = database.DEFAULT_THREAT_STATUS
+            status_counts[row_status] += 1
+            rule_type = str(row.get("type") or "")
+            if rule_type and rule_type not in rule_types:
+                rule_types.append(rule_type)
+            max_risk = max(max_risk, int(row.get("risk_score") or 0))
+            canonical = alert_manager.normalize_severity(
+                row.get("severity"), row.get("risk_score")
+            )
+            rank = alert_manager.SEVERITY_RANK.get(canonical, 99)
+            if rank < best_rank:
+                best_rank = rank
+                highest_severity = canonical
+
+        active_threats = [
+            row
+            for row in host_threats
+            if str(row.get("status") or database.DEFAULT_THREAT_STATUS).upper()
+            not in {"RESOLVED", "FALSE_POSITIVE"}
+        ]
+        blocklist = copilot.build_blocklist(active_threats)
+        return jsonify(
+            {
+                "ip": safe_ip,
+                "threat_count": len(host_threats),
+                "active_threat_count": len(active_threats),
+                "event_count": len(host_events),
+                "max_risk_score": max_risk,
+                "highest_severity": highest_severity if host_threats else None,
+                "status_counts": status_counts,
+                "rule_types": rule_types,
+                "recommended_commands": blocklist["commands"],
+                "threats": [
+                    {
+                        "id": row.get("id"),
+                        "type": row.get("type"),
+                        "title": alert_manager.title_for(row.get("type")),
+                        "severity": alert_manager.normalize_severity(
+                            row.get("severity"), row.get("risk_score")
+                        ),
+                        "risk_score": row.get("risk_score"),
+                        "timestamp": row.get("timestamp"),
+                        "status": str(
+                            row.get("status") or database.DEFAULT_THREAT_STATUS
+                        ).upper(),
+                    }
+                    for row in host_threats
+                ],
+            }
+        )
 
     # --------------------------------------------------------------- export
     @app.get("/api/v1/export/report")

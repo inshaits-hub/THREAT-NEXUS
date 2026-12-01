@@ -51,6 +51,21 @@
  *   The browser's fetch() does not expose that header cross-origin, so the
  *   frontend names the downloaded file itself. Invalid format -> 400 JSON
  *   {status, message}.
+ *
+ * GET /copilot/<threat_id>
+ *   Returns {threat_id, analysis, explanation, playbook} where playbook has
+ *   {steps, commands, warnings, note}. Commands are review-only strings.
+ *
+ * PATCH /threats/<threat_id>
+ *   Body: {status?, notes?}. Updates analyst triage status
+ *   (OPEN | INVESTIGATING | RESOLVED | FALSE_POSITIVE) and/or notes.
+ *
+ * GET /copilot/blocklist?severity=&format=json|ufw
+ *   Builds a deduplicated, review-only UFW blocklist across active threats
+ *   (excludes RESOLVED and FALSE_POSITIVE).
+ *
+ * GET /hosts/<ip>
+ *   Aggregated threats, triage counts, and Copilot commands for one IP.
  */
 (function () {
   window.LogAnalyzer = window.LogAnalyzer || {};
@@ -75,7 +90,47 @@
   function getEvents(params) {
     return config.USE_MOCK ? mockApi.getEvents(params) : http.request("/events" + http.buildQueryString(params));
   }
+  function getCopilot(id) {
+    return config.USE_MOCK ? mockApi.getCopilot(id) : http.request("/copilot/" + encodeURIComponent(id));
+  }
 
+  function updateThreatTriage(id, payload) {
+    if (config.USE_MOCK) {
+      return mockApi.updateThreatTriage(id, payload);
+    }
+    return http.request("/threats/" + encodeURIComponent(id), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {})
+    });
+  }
+
+  function getCopilotBlocklist(params) {
+    return config.USE_MOCK
+      ? mockApi.getCopilotBlocklist(params)
+      : http.request("/copilot/blocklist" + http.buildQueryString(params));
+  }
+
+  function downloadCopilotBlocklist(params) {
+    if (config.USE_MOCK) {
+      return mockApi.downloadCopilotBlocklist(params);
+    }
+    var query = Object.assign({}, params || {}, { format: "ufw" });
+    var filename = "threatnexus_blocklist_" + download.formatFileStamp(new Date()) + ".sh";
+    return fetch(http.BASE_URL + "/copilot/blocklist" + http.buildQueryString(query)).then(function (response) {
+      if (!response.ok) {
+        throw new Error("Request to /copilot/blocklist failed with HTTP status " + response.status);
+      }
+      return response.blob().then(function (blob) {
+        download.triggerBlobDownload(blob, filename);
+      });
+    });
+  }
+
+  function getHostSummary(ip) {
+    return config.USE_MOCK ? mockApi.getHostSummary(ip) : http.request("/hosts/" + encodeURIComponent(ip));
+  }
+  
   // The real upload deliberately uses XMLHttpRequest instead of fetch():
   // fetch() has no upload progress events, so options.onProgress (which
   // the mock branch honours) would simply never fire and the progress bar
@@ -186,6 +241,11 @@
     getStats: getStats,
     getThreats: getThreats,
     getEvents: getEvents,
+    getCopilot: getCopilot,
+    updateThreatTriage: updateThreatTriage,
+    getCopilotBlocklist: getCopilotBlocklist,
+    downloadCopilotBlocklist: downloadCopilotBlocklist,
+    getHostSummary: getHostSummary,
     uploadLogFile: uploadLogFile,
     exportReport: exportReport
   };
