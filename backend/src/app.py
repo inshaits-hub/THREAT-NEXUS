@@ -18,6 +18,7 @@ Core analysis stays in the pure modules; this file only orchestrates them.
 from __future__ import annotations
 
 import atexit
+import hmac
 import json
 import logging
 import os
@@ -26,7 +27,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, Response, jsonify, request, send_file
+from flask import Flask, Response, current_app, jsonify, request, send_file
 from flask_socketio import SocketIO
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -74,6 +75,24 @@ socketio = SocketIO(
 )
 
 
+def _extract_bearer_or_key(headers, auth_payload=None) -> str:
+    if isinstance(auth_payload, dict) and auth_payload.get("token"):
+        return str(auth_payload["token"]).strip()
+    auth_header = headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    return str(headers.get("X-API-Key", "")).strip()
+
+
+@socketio.on("connect")
+def _on_socketio_connect(auth=None):
+    expected = current_app.config.get("API_AUTH_TOKEN", "")
+    if not expected:
+        return True
+    provided = _extract_bearer_or_key(request.headers, auth_payload=auth)
+    return bool(provided and hmac.compare_digest(provided, expected))
+
+
 def _error(message: str, status: int, **extra):
     payload = {"status": "error", "message": message}
     payload.update(extra)
@@ -115,6 +134,21 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
             os.environ.get("HONEYPOT_IPS", "")
         ),
         JSON_SORT_KEYS=False,
+        API_AUTH_TOKEN=os.environ.get("API_AUTH_TOKEN", "").strip(),
+    )
+
+    report_retention = max(1, int(os.environ.get("REPORT_RETENTION", "20")))
+    raw_cors = os.environ.get("CORS_ALLOWED_ORIGINS", "*").strip()
+    allowed_cors_origins = (
+        None
+        if not raw_cors or raw_cors == "*"
+        else {o.strip() for o in raw_cors.split(",") if o.strip()}
+    )
+    raw_sio = os.environ.get("SOCKETIO_ALLOWED_ORIGINS", "*").strip()
+    sio_origins = (
+        "*"
+        if not raw_sio or raw_sio == "*"
+        else [o.strip() for o in raw_sio.split(",") if o.strip()]
     )
 
     # ------------------------------------------------------ Rate limiting
@@ -177,13 +211,38 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
     # The decoy blueprint looks this up per request (spec 4.4).
     app.extensions["threat_notifier"] = _emit_threat
     # Attach the real-time layer to this app.
-    socketio.init_app(app)
+    socketio.init_app(app, cors_allowed_origins=sio_origins)
+
+    # ------------------------------------------------------------- API auth
+    @app.before_request
+    def enforce_api_auth():
+        expected = app.config.get("API_AUTH_TOKEN", "")
+        if not expected or request.method == "OPTIONS":
+            return None
+        if not request.path.startswith("/api/v1/"):
+            return None
+        if request.path == "/api/v1/health":
+            return None
+        if request.endpoint and request.endpoint.startswith("honeypot."):
+            return None
+        provided = _extract_bearer_or_key(request.headers)
+        if not provided or not hmac.compare_digest(provided, expected):
+            return _error(
+                "Unauthorized. Provide a valid Bearer token or X-API-Key.", 401
+            )
+        return None
 
     # ------------------------------------------------------------------ CORS
     @app.after_request
     def add_cors_headers(response):
-        response.headers["Access-Control-Allow-Origin"] = "*"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+        if allowed_cors_origins is None:
+            response.headers["Access-Control-Allow-Origin"] = "*"
+        else:
+            origin = request.headers.get("Origin", "")
+            if origin in allowed_cors_origins:
+                response.headers["Access-Control-Allow-Origin"] = origin
+                response.headers.add("Vary", "Origin")
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-API-Key"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, OPTIONS"
         return response
 
@@ -579,6 +638,7 @@ def create_app(db_path=None, reports_dir=None) -> Flask:
             fmt=fmt,
             basename=basename,
         )
+        report_generator.prune_reports(str(reports_path), keep=report_retention)
         download_name = Path(output_path).name
         return send_file(
             output_path,

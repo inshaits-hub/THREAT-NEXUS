@@ -19,7 +19,9 @@ stripped), and threat-table retention via ``database.prune_threats``.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import os
 import threading
 from datetime import datetime, timezone
 
@@ -181,13 +183,43 @@ def sanitize_field(value, limit: int) -> str:
     return "".join(ch for ch in text if ch.isprintable())[:limit]
 
 
+def _is_trusted_proxy(remote_addr: str | None) -> bool:
+    """True when ``X-Forwarded-For`` from ``remote_addr`` should be honored.
+
+    When ``TRUSTED_PROXY_IPS`` is unset or ``*``, forwarding headers are
+    accepted (preserving local dev/test behavior). Set ``TRUSTED_PROXY_IPS`` to
+    a comma-separated list of proxy IPs/CIDRs (or ``none``) in production so
+    direct callers cannot spoof attacker IPs.
+    """
+    raw = os.environ.get("TRUSTED_PROXY_IPS", "").strip()
+    if not raw or raw == "*":
+        return True
+    if raw.lower() == "none" or not remote_addr:
+        return False
+    try:
+        peer = ipaddress.ip_address(remote_addr.strip())
+    except ValueError:
+        return False
+    for token in raw.split(","):
+        candidate = token.strip()
+        if not candidate:
+            continue
+        try:
+            if peer in ipaddress.ip_network(candidate, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def client_ip() -> str:
-    """First X-Forwarded-For hop if present, else the socket peer."""
-    forwarded = request.headers.get("X-Forwarded-For", "")
-    if forwarded:
-        hop = forwarded.split(",")[0].strip()
-        if hop:
-            return sanitize_field(hop, MAX_IP_LENGTH)
+    """First X-Forwarded-For hop if from a trusted proxy, else socket peer."""
+    if _is_trusted_proxy(request.remote_addr):
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            hop = forwarded.split(",")[0].strip()
+            if hop:
+                return sanitize_field(hop, MAX_IP_LENGTH)
     return sanitize_field(request.remote_addr or "unknown", MAX_IP_LENGTH)
 
 

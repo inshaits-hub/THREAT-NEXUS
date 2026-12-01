@@ -397,6 +397,30 @@ def generate_json_report(
 # --------------------------------------------------------------------------- #
 # Dispatcher
 # --------------------------------------------------------------------------- #
+def prune_reports(output_dir: str = "reports", keep: int = 20) -> int:
+    """Keep only the newest ``keep`` generated report files inside ``output_dir``."""
+    target = Path(output_dir)
+    if not target.is_dir():
+        return 0
+    keep_count = max(1, int(keep))
+    files = [
+        p
+        for p in target.iterdir()
+        if p.is_file()
+        and p.name.startswith("report_")
+        and p.suffix.lower() in {".html", ".json"}
+    ]
+    files.sort(key=lambda p: (p.stat().st_mtime, p.name))
+    removed = 0
+    for old in files[:-keep_count]:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def generate_report(
     summary_data: Dict,
     threats: List[Dict],

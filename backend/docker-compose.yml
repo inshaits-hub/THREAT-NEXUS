@@ -14,16 +14,22 @@ services:
     image: insha-backend
     container_name: insha-backend-api
     ports:
-      - "${PORT:-5000}:5000"
+      # Bind loopback only so external callers cannot bypass nginx and spoof X-Forwarded-For.
+      - "127.0.0.1:${PORT:-5000}:5000"
     environment:
-      # 127.0.0.1 keeps the API private to this host; use 0.0.0.0 to expose it.
+      # 127.0.0.1 keeps the API private to this host; use 0.0.0.0 inside container only.
       HOST: "0.0.0.0"
       PORT: "5000"
       DB_PATH: instance/logs.db
       REPORTS_DIR: reports
+      REPORT_RETENTION: "${REPORT_RETENTION:-20}"
       ANALYSIS_THRESHOLD: "5"
       RISK_DECAY_LAMBDA: "${RISK_DECAY_LAMBDA:-}"
       HONEYPOT_IPS: "${HONEYPOT_IPS:-}"
+      TRUSTED_PROXY_IPS: "${TRUSTED_PROXY_IPS:-none}"
+      API_AUTH_TOKEN: "${API_AUTH_TOKEN:-}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-*}"
+      SOCKETIO_ALLOWED_ORIGINS: "${SOCKETIO_ALLOWED_ORIGINS:-*}"
       MAX_UPLOAD_MB: "16"
       # Never ship the debugger: FLASK_ENV=production disables the reloader
       # and the interactive Werkzeug console.

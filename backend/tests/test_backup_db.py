@@ -143,3 +143,46 @@ def test_cli_once_and_restore_roundtrip(db, tmp_path, monkeypatch):
     _make_db(db, 3)
     assert backup_db.main(["restore", str(backup)]) == 0
     assert _count(db) == 5
+
+
+def test_backup_replicates_offsite_and_prunes(db, tmp_path, monkeypatch):
+    local_dir = tmp_path / "backups"
+    offsite_dir = tmp_path / "offsite"
+    monkeypatch.setenv("DB_PATH", str(db))
+    monkeypatch.setenv("BACKUP_DIR", str(local_dir))
+    monkeypatch.setenv("BACKUP_OFFSITE_DIR", str(offsite_dir))
+    monkeypatch.setenv("BACKUP_KEEP", "2")
+
+    for _ in range(3):
+        assert backup_db.main(["once"]) == 0
+
+    local_files = sorted(local_dir.glob("logs-*.db"))
+    offsite_files = sorted(offsite_dir.glob("logs-*.db"))
+    assert len(local_files) == 2
+    assert len(offsite_files) == 2
+    assert [p.name for p in local_files] == [p.name for p in offsite_files]
+    assert all(backup_db.integrity_ok(p) for p in offsite_files)
+
+
+def test_deploy_backup_wrapper_supports_verify_and_restore(db, tmp_path):
+    deploy_script = Path(__file__).resolve().parents[2] / "deploy" / "backup_db.py"
+    deploy_spec = importlib.util.spec_from_file_location("deploy_backup_db", deploy_script)
+    deploy_mod = importlib.util.module_from_spec(deploy_spec)
+    deploy_spec.loader.exec_module(deploy_mod)
+
+    target = deploy_mod.backup_once(db, tmp_path / "backups", keep=3)
+    assert target is not None and deploy_mod.integrity_ok(target)
+    restored = tmp_path / "restored.db"
+    deploy_mod.restore(target, restored)
+    assert _count(restored) == 5
+
+
+def test_offsite_command_failure_is_reported(db, tmp_path):
+    import sys
+    cmd = f'"{sys.executable}" -c "import sys; sys.exit(2)"'
+    with pytest.raises(RuntimeError, match="off-site command exited 2"):
+        backup_db.backup_once(
+            db,
+            tmp_path / "backups",
+            offsite_cmd=cmd,
+        )

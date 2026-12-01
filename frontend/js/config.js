@@ -44,8 +44,23 @@
     USE_MOCK = new URLSearchParams(window.location.search).has("mock");
   }
 
+  var metaToken = metaContent("api-token");
+  var storedToken = "";
+  try {
+    storedToken = sessionStorage.getItem("threatNexusApiToken") || "";
+  } catch (storageError) {
+    storedToken = "";
+  }
+  var API_TOKEN = (
+    (typeof override.apiToken === "string" && override.apiToken) ||
+    (metaToken && metaToken.trim()) ||
+    storedToken ||
+    ""
+  ).trim();
+
   window.LogAnalyzer.config = {
     BASE_URL: BASE_URL,
+    API_TOKEN: API_TOKEN,
     USE_MOCK: USE_MOCK,
     LAST_UPLOAD_STORAGE_KEY: "logAnalyzerLastUpload",
 

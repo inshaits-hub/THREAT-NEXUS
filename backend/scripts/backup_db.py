@@ -15,6 +15,8 @@ Commands (run from /app inside the image, or from backend/ on a laptop):
 Environment:
   DB_PATH                 database to back up        (default /data/logs.db)
   BACKUP_DIR              where backups are written  (default /backups)
+  BACKUP_OFFSITE_DIR      optional second local/mounted folder for off-site copies
+  BACKUP_OFFSITE_CMD      optional command template (e.g. "rclone copy {file} remote:bucket")
   BACKUP_INTERVAL_HOURS   hours between backups      (default 24)
   BACKUP_KEEP             how many backups to keep   (default 7)
 
@@ -34,9 +36,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import shutil
 import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 from datetime import datetime
@@ -109,14 +113,70 @@ def prune(backup_dir: Path, keep: int) -> None:
         old.unlink()
 
 
-def backup_once(db_path: Path, backup_dir: Path, keep: int = 7) -> Optional[Path]:
-    """Write one verified backup and prune old ones. Returns the new path."""
+def copy_offsite(
+    backup_file: Path,
+    offsite_dir: Optional[Path] = None,
+    offsite_cmd: Optional[str] = None,
+    keep: int = 7,
+) -> Optional[Path]:
+    """Replicate a verified backup to a secondary folder and/or external command."""
+    copied_path: Optional[Path] = None
+    if offsite_dir:
+        dest_dir = Path(offsite_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / backup_file.name
+        staged = dest.with_name(dest.name + ".tmp")
+        try:
+            shutil.copy2(backup_file, staged)
+            if not integrity_ok(staged):
+                raise RuntimeError("off-site backup copy failed integrity check")
+            os.replace(staged, dest)
+        finally:
+            if staged.exists():
+                staged.unlink()
+        prune(dest_dir, keep)
+        log(f"replicated off-site copy to {dest}")
+        copied_path = dest
+
+    if offsite_cmd and offsite_cmd.strip():
+        argv = [
+            part.replace("{file}", str(backup_file))
+            for part in shlex.split(offsite_cmd)
+        ]
+        if "{file}" not in offsite_cmd:
+            argv.append(str(backup_file))
+        result = subprocess.run(argv, check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            raise RuntimeError(
+                f"off-site command exited {result.returncode}: {err}"
+            )
+        log("off-site upload command succeeded")
+
+    return copied_path
+
+
+def backup_once(
+    db_path: Path,
+    backup_dir: Path,
+    keep: int = 7,
+    offsite_dir: Optional[Path] = None,
+    offsite_cmd: Optional[str] = None,
+) -> Optional[Path]:
+    """Write one verified backup, replicate off-site if configured, and prune old ones."""
     db_path, backup_dir = Path(db_path), Path(backup_dir)
     if not db_path.exists():
         log(f"{db_path} does not exist yet, skipping")
         return None
 
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+    except PermissionError as exc:
+        raise PermissionError(
+            f"Cannot write to {backup_dir} ({exc}). "
+            "Check bind-mount ownership or run the backup container as root (user: 0:0)."
+        ) from exc
+
     target = _unique_target(backup_dir)
     partial = target.with_name(target.name + ".tmp")  # not matched by BACKUP_GLOB
     try:
@@ -124,6 +184,10 @@ def backup_once(db_path: Path, backup_dir: Path, keep: int = 7) -> Optional[Path
         if not integrity_ok(partial):
             raise RuntimeError("backup failed its integrity check")
         os.replace(partial, target)
+    except PermissionError as exc:
+        raise PermissionError(
+            f"Permission denied writing backup {target}: {exc}"
+        ) from exc
     finally:
         if partial.exists():
             partial.unlink()
@@ -131,6 +195,7 @@ def backup_once(db_path: Path, backup_dir: Path, keep: int = 7) -> Optional[Path
 
     prune(backup_dir, keep)
     log(f"wrote {target} ({target.stat().st_size} bytes)")
+    copy_offsite(target, offsite_dir=offsite_dir, offsite_cmd=offsite_cmd, keep=keep)
     return target
 
 
@@ -182,13 +247,26 @@ def restore(backup_file: Path, db_path: Path) -> Path:
     return safety
 
 
-def run_loop(db_path: Path, backup_dir: Path, keep: int, interval_hours: float) -> None:
+def run_loop(
+    db_path: Path,
+    backup_dir: Path,
+    keep: int,
+    interval_hours: float,
+    offsite_dir: Optional[Path] = None,
+    offsite_cmd: Optional[str] = None,
+) -> None:
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     while not stop.is_set():
         try:
-            backup_once(db_path, backup_dir, keep)
+            backup_once(
+                db_path,
+                backup_dir,
+                keep,
+                offsite_dir=offsite_dir,
+                offsite_cmd=offsite_cmd,
+            )
         except Exception as exc:  # keep the loop alive on a bad run
             log(f"FAILED: {exc}")
         stop.wait(interval_hours * 3600)
@@ -204,6 +282,9 @@ def main(argv=None) -> int:
 
     db_path = Path(os.environ.get("DB_PATH", "/data/logs.db"))
     backup_dir = Path(os.environ.get("BACKUP_DIR", "/backups"))
+    offsite_raw = os.environ.get("BACKUP_OFFSITE_DIR", "").strip()
+    offsite_dir = Path(offsite_raw) if offsite_raw else None
+    offsite_cmd = os.environ.get("BACKUP_OFFSITE_CMD", "").strip() or None
     interval = float(os.environ.get("BACKUP_INTERVAL_HOURS", "24"))
     keep = max(1, int(os.environ.get("BACKUP_KEEP", "7")))
 
@@ -213,7 +294,13 @@ def main(argv=None) -> int:
 
     try:
         if command == "once":
-            backup_once(db_path, backup_dir, keep)
+            backup_once(
+                db_path,
+                backup_dir,
+                keep,
+                offsite_dir=offsite_dir,
+                offsite_cmd=offsite_cmd,
+            )
         elif command == "verify":
             ok = integrity_ok(Path(args.file))
             log(f"{args.file}: {'OK' if ok else 'CORRUPT'}")
@@ -221,7 +308,14 @@ def main(argv=None) -> int:
         elif command == "restore":
             restore(Path(args.file), db_path)
         else:
-            run_loop(db_path, backup_dir, keep, interval)
+            run_loop(
+                db_path,
+                backup_dir,
+                keep,
+                interval,
+                offsite_dir=offsite_dir,
+                offsite_cmd=offsite_cmd,
+            )
     except Exception as exc:
         log(f"FAILED: {exc}")
         return 1

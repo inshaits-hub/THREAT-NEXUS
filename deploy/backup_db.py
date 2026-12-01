@@ -1,75 +1,36 @@
 """Periodic online backup of the THREAT-NEXUS SQLite database.
 
-Uses SQLite's backup API, which is safe while the API is writing in WAL
-mode (a plain file copy is not).
-
-Environment:
-  DB_PATH                 database to back up        (default /data/logs.db)
-  BACKUP_DIR              where backups are written  (default /backups)
-  BACKUP_INTERVAL_HOURS   hours between backups      (default 24)
-  BACKUP_KEEP             how many backups to keep   (default 7)
-
-Run once and exit:  python backup_db.py --once
+Thin entrypoint kept in ``deploy/`` for compatibility; delegates to
+``backend/scripts/backup_db.py`` (or runs the same verified WAL-safe backup,
+``PRAGMA integrity_check``, stale ``-wal``/``-shm`` cleanup on restore, and
+optional off-site copy).
 
 Restore (stop the API first so nothing is writing):
   docker compose stop api backup
-  docker compose run --rm --no-deps -v ./backups:/backups api \
-      cp /backups/logs-YYYYmmdd-HHMMSS.db /app/instance/logs.db
+  docker compose run --rm backup python scripts/backup_db.py restore \\
+      /backups/logs-YYYYmmdd-HHMMSS-ffffff.db
   docker compose start api backup
-Test a restore at least once a month.
+Test a restore monthly using ``deploy/restore_test.sh``.
 """
 from __future__ import annotations
 
-import os
-import sqlite3
+import importlib.util
 import sys
-import time
-from datetime import datetime
 from pathlib import Path
 
-DB_PATH = Path(os.environ.get("DB_PATH", "/data/logs.db"))
-BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", "/backups"))
-INTERVAL_HOURS = float(os.environ.get("BACKUP_INTERVAL_HOURS", "24"))
-KEEP = max(1, int(os.environ.get("BACKUP_KEEP", "7")))
+_BACKEND_SCRIPT = (
+    Path(__file__).resolve().parents[1] / "backend" / "scripts" / "backup_db.py"
+)
+_SPEC = importlib.util.spec_from_file_location("backend_backup_db", _BACKEND_SCRIPT)
+_MODULE = importlib.util.module_from_spec(_SPEC)
+assert _SPEC and _SPEC.loader
+_SPEC.loader.exec_module(_MODULE)
 
-
-def backup_once() -> Path | None:
-    """Write one backup file and prune old ones. Returns the new path."""
-    if not DB_PATH.exists():
-        print(f"[backup] {DB_PATH} does not exist yet, skipping", flush=True)
-        return None
-
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    target = BACKUP_DIR / f"logs-{datetime.now():%Y%m%d-%H%M%S}.db"
-
-    src = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=30)
-    dst = sqlite3.connect(target)
-    try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
-
-    # Keep only the newest KEEP backups (names sort by timestamp).
-    backups = sorted(BACKUP_DIR.glob("logs-*.db"))
-    for old in backups[:-KEEP]:
-        old.unlink()
-
-    print(f"[backup] wrote {target} ({target.stat().st_size} bytes)", flush=True)
-    return target
-
-
-def main() -> None:
-    if "--once" in sys.argv:
-        backup_once()
-        return
-    while True:
-        try:
-            backup_once()
-        except Exception as exc:  # keep the loop alive on a bad run
-            print(f"[backup] failed: {exc}", flush=True)
-        time.sleep(INTERVAL_HOURS * 3600)
-
+integrity_ok = _MODULE.integrity_ok
+backup_once = _MODULE.backup_once
+restore = _MODULE.restore
+copy_offsite = _MODULE.copy_offsite
+main = _MODULE.main
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
