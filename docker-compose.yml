@@ -8,8 +8,8 @@
 #
 # Database backups are written to ./backups on the host every
 # BACKUP_INTERVAL_HOURS (default 24) and the newest BACKUP_KEEP (default 7)
-# are kept. ./backups survives "down -v". See deploy/backup_db.py for the
-# restore steps.
+# are kept. ./backups survives "down -v". See backend/scripts/backup_db.py
+# (and the README, "Backup and Restore") for the restore steps.
 #
 # The browser only ever talks to nginx: pages come from the same origin as
 # /api/, so config.js uses its default BASE_URL "/api/v1" and there is no
@@ -77,7 +77,11 @@ services:
     build: ./backend
     image: threat-nexus-api
     container_name: threat-nexus-backup
-    command: ["python", "/backup/backup_db.py"]
+    command: ["python", "scripts/backup_db.py"]
+    # Root on purpose: ./backups is created by Docker as root-owned on Linux, so
+    # the image's unprivileged user could not write there (backups would fail
+    # silently). The script hands -wal/-shm files back to the database owner.
+    user: "0:0"
     environment:
       DB_PATH: /data/logs.db
       BACKUP_DIR: /backups
@@ -88,7 +92,6 @@ services:
       # for a read, so a read-only mount can fail.
       - db-data:/data
       - ./backups:/backups
-      - ./deploy/backup_db.py:/backup/backup_db.py:ro
     depends_on:
       api:
         condition: service_healthy

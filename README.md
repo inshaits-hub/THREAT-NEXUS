@@ -192,6 +192,34 @@ Settings come from environment variables. `.env.example` documents the defaults;
 | `FLASK_ENV` | `development` enables debug mode; use `production` for any shared deployment | `development` |
 | `SECRET_KEY` | Flask secret key | placeholder. With `FLASK_ENV=production` the app refuses to start if the key is missing, empty or a placeholder |
 
+## Backup and Restore
+
+With `docker compose up`, the `backup` service saves a verified copy of the database to `./backups` (host folder) every `BACKUP_INTERVAL_HOURS` (default 24) and keeps the newest `BACKUP_KEEP` (default 7). Backups use SQLite's online backup API, so they are safe while the API is writing, and each one is integrity-checked before it is kept.
+
+```bash
+docker compose logs backup                                   # "[backup] wrote ..." = working
+docker compose exec backup python scripts/backup_db.py once  # take a backup right now
+docker compose exec backup python scripts/backup_db.py verify /backups/<file>.db
+```
+
+**Restore** (stop the API first so nothing is writing):
+
+```bash
+docker compose stop api backup
+docker compose run --rm backup python scripts/backup_db.py restore /backups/<file>.db
+docker compose start api backup
+```
+
+Restore refuses a corrupt backup, keeps the replaced database as `logs.db.pre-restore-<time>`, and removes stale `-wal`/`-shm` files.
+
+**Restore drill (do this monthly, touches no live data):** restore into a scratch file and check it:
+
+```bash
+docker compose run --rm -e DB_PATH=/tmp/drill.db backup python scripts/backup_db.py restore /backups/<file>.db
+```
+
+`./backups` is on the same machine as the database. Also copy it somewhere else (another disk, cloud storage) so a lost machine does not lose the backups too.
+
 ## REST API
 
 All endpoints are under `/api/v1`.
