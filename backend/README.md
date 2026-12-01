@@ -1,12 +1,31 @@
 # THREAT-NEXUS — Backend
 
-Production-ready backend for the CS senior project. It ingests raw log files,
-normalizes them with regex, runs a heuristic threat engine over the events,
-prioritizes the resulting alerts, stores everything in SQLite and serves both
-a REST API and a standalone CLI that writes executive HTML/JSON reports.
+Backend for the THREAT-NEXUS project. It ingests raw log files, normalizes
+them with regular expressions, runs a heuristic threat engine over the events,
+prioritizes the resulting alerts, stores everything in SQLite and serves both a
+REST API and a standalone CLI that writes executive HTML/JSON reports.
 
 The **core analysis modules are pure Python** (no Flask, no DB imports), so the
 same pipeline runs from `main.py`, `app.py` or pytest without modification.
+
+## Contents
+
+1. [Setup](#1-setup)
+2. [Project structure](#2-project-structure)
+3. [CLI](#3-cli-no-server-required)
+4. [REST API](#4-rest-api)
+   - [4b. Launchers, container and demo data](#4b-launchers-container-and-demo-data)
+   - [4c. Live streaming, explainable scoring and deception](#4c-live-streaming-explainable-scoring--deception)
+5. [Threat rules](#5-threat-rules-core-module-3)
+   - [5b. Dynamic risk scoring](#5b-dynamic-risk-scoring-0100)
+6. [Database](#6-database-sqlite)
+7. [Supported log formats](#7-supported-log-formats-core-module-1)
+8. [Tests](#8-tests)
+9. [Configuration](#9-configuration-env)
+10. [Notes for team members](#10-notes-for-team-members)
+
+"Core Module N" is the numbering used in the project brief; each module is a
+file in `src/`.
 
 ---
 
@@ -17,10 +36,16 @@ cd backend
 python -m venv .venv
 # Windows:  .venv\Scripts\activate      macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env          # optional - every value has a built-in default
+cp .env.example .env          # optional - every setting has a built-in default
 ```
 
-Dependencies: `Flask` (API) and `pytest` (tests). Everything else is stdlib.
+Dependencies (`requirements.txt`): `Flask` (API), `flask-socketio` and
+`simple-websocket` (live alerts) and `pytest` (tests). `gunicorn` is added by
+`requirements-docker.txt` for the container only. Everything else is stdlib.
+The Socket.IO client example in section 4c also needs the `python-socketio`
+client package.
+
+Python 3.11 or newer. CI runs on 3.11; the tests also pass on 3.12 and 3.13.
 
 ## 2. Project structure
 
@@ -28,6 +53,7 @@ Dependencies: `Flask` (API) and `pytest` (tests). Everything else is stdlib.
 backend/
 ├── .env                    # local config, gitignored (copy from .env.example)
 ├── .env.example            # tracked template with every setting documented
+├── .flake8                 # flake8 settings (100 characters)
 ├── requirements.txt
 ├── requirements-docker.txt # + gunicorn, container only
 ├── pytest.ini              # testpaths = tests
@@ -40,18 +66,26 @@ backend/
 ├── samples/demo.log        # mixed auth.log + nginx + syslog capture
 ├── scripts/
 │   └── build_demo_db.py    # pre-load a database for demos/QA
-├── tests/
-│   ├── conftest.py         # shared fixtures (sample logs, Flask test client)
-│   ├── test_parser.py      # regex parsing unit tests
-│   ├── test_threats.py     # threat rules, auth analytics, alert handling
-│   ├── test_reports.py     # HTML/JSON report tests
-│   ├── test_api.py         # REST API integration tests
-│   ├── test_cli.py         # end-to-end CLI tests
-│   ├── test_scoring.py     # Core 6: explainable score + time decay
-│   ├── test_copilot.py     # Core 7: copilot stages + command-safety checks
-│   ├── test_honeypot_flask.py # decoys: hits, isolation, hardening, retention
-│   ├── test_streaming.py   # Socket.IO threat_alert events
-│   └── test_ssh_decoy.py    # opt-in SSH trap listener
+├── tests/                  # 293 tests in 16 files
+│   ├── conftest.py              # shared fixtures (sample logs, Flask test client)
+│   ├── test_parser.py           # regex parsing unit tests
+│   ├── test_log_parser_basics.py # small parser edge-case tests
+│   ├── LOG_PARSER_TESTS.md      # short parser test guide
+│   ├── test_alert_manager.py    # alert prioritization and payload tests
+│   ├── ALERT_MANAGER_TESTS.md   # alert-manager test plan and run instructions
+│   ├── test_threats.py          # threat rules, auth analytics, alert handling
+│   ├── test_reports.py          # HTML/JSON report tests
+│   ├── test_api.py              # REST API integration tests
+│   ├── test_cli.py              # end-to-end CLI tests
+│   ├── test_scoring.py          # Core 6: explainable score + time decay
+│   ├── test_risk_scoring.py     # dynamic 0-100 risk scoring (bounds, decay, factors)
+│   ├── test_copilot.py          # Core 7: copilot stages + command-safety checks
+│   ├── test_honeypot_flask.py   # decoys: hits, isolation, hardening, retention
+│   ├── test_streaming.py        # Socket.IO threat_alert events
+│   ├── test_socketio.py         # one live alert per stored threat after an upload
+│   ├── test_ssh_decoy.py        # opt-in SSH trap listener
+│   ├── test_secret_key.py       # production refuses a missing/placeholder SECRET_KEY
+│   └── test_import_regression.py # alert_manager/copilot circular import stays fixed
 └── src/
     ├── app.py              # Flask REST API controller
     ├── main.py             # standalone CLI entry point
@@ -82,6 +116,8 @@ python src/main.py --log capture.log --export json --output reports --no-save -q
 | `--export` | `html`, `json`, `both` (default) or `none` |
 | `--output/-o` | report folder (default `reports/`) |
 | `--threshold` | brute-force trigger: alert when failures **exceed** N in 60s (default 5) |
+| `--decay-lambda` | risk decay per hour (see 5b) |
+| `--honeypot-ips` | comma-separated honeypot destination IPs (see 5b) |
 | `--db` | SQLite path (default `DB_PATH` from `.env`) |
 | `--no-save` | analyze without writing to the database |
 | `--top` | number of alerts printed (default 10) |
@@ -126,8 +162,10 @@ python src/app.py             # http://localhost:5000  (HOST/PORT come from .env
 > enables debug mode (reloader + interactive Werkzeug debugger). That is
 > intended for local use on `127.0.0.1`. If you change `HOST` so other machines
 > can reach the API, also set `FLASK_ENV=production` — never expose the
-> debugger. The Docker image sets it to `production` and serves through
-> gunicorn instead of the Flask development server.
+> debugger. With `FLASK_ENV=production` the app refuses to start unless
+> `SECRET_KEY` is set to a real value (not empty, not a placeholder). The
+> Docker image sets `FLASK_ENV=production` and serves through gunicorn instead
+> of the Flask development server.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -153,7 +191,8 @@ curl "http://localhost:5000/api/v1/export/report?format=html" -o report.html
 
 CORS is open (`Access-Control-Allow-Origin: *`) so a separate frontend can call
 the API directly. Uploads are capped by `MAX_UPLOAD_MB` (default 16 MB) and
-validated for the `.log`/`.txt` extension.
+validated for the `.log`/`.txt` extension. Errors are returned as JSON for
+400, 404, 405, 413 and 500.
 
 ## 4b. Launchers, container and demo data
 
@@ -170,21 +209,25 @@ HOST=0.0.0.0 PORT=8080 ./run_web.sh       # reachable from the LAN
 **Container:**
 
 ```bash
-docker build -t insha-backend .
-docker run --rm -p 5000:5000 insha-backend
-docker run --rm insha-backend python src/main.py --log samples/demo.log --export both
+docker build -t threat-nexus-backend .
+docker run --rm -p 5000:5000 threat-nexus-backend
+docker run --rm threat-nexus-backend python src/main.py --log samples/demo.log --export both
 
 docker compose up --build                 # api on :5000 with named volumes
 docker compose run --rm cli               # one-shot CLI, colored output
 docker compose down -v                    # discard the database and reports
 ```
 
-The image runs as the unprivileged `appuser`, serves through gunicorn (2 workers
-× 4 threads, tunable with `WEB_CONCURRENCY`/`THREADS`), has a `HEALTHCHECK`
-against `/api/v1/health`, and keeps the SQLite database and reports in named
-volumes (`db-data`, `reports-data`) so state survives `docker compose down`.
-Concurrent access is safe because `database.get_connection()` enables WAL mode
-and a 30s busy timeout.
+The image runs as the unprivileged `appuser`, serves through gunicorn (one
+worker with several threads, tunable with `WEB_CONCURRENCY`/`THREADS`; keep a
+single worker, because Socket.IO keeps its connections in memory), has a
+`HEALTHCHECK` against `/api/v1/health`, and keeps the SQLite database and
+reports in named volumes (`db-data`, `reports-data`) so state survives
+`docker compose down`. Concurrent access is safe because
+`database.get_connection()` enables WAL mode and a 30s busy timeout.
+
+This compose file starts the API only. The full stack (Nginx + dashboard on
+port 8080) is started from the repository root.
 
 **Pre-loaded demo database** — the live demo should not depend on an upload
 succeeding, so the database can be pre-analyzed:
@@ -205,7 +248,7 @@ never appends duplicate rows.
 trap) is streamed instantly:
 
 ```python
-import socketio
+import socketio                          # pip install "python-socketio[client]"
 client = socketio.SimpleClient()
 client.connect("http://127.0.0.1:5000")
 event, payload = client.receive()   # ('threat_alert', {...})
@@ -214,12 +257,16 @@ event, payload = client.receive()   # ('threat_alert', {...})
 Each payload carries the threat plus `score`, `decayed_score`,
 `score_factors` and a `copilot` summary (explanation + UFW commands).
 
-**Scoring (Core Module 6)** —
+**Scoring (Core Module 6, `scoring.py`)** —
 `score = min(100, frequency + severity + honeypot_bonus)` and
 `decayed_score = score × e^(−λ·hours)` with `RISK_DECAY_LAMBDA`
-(default 0.05 ≈ 14 h half-life). `/api/v1/threats` returns `score`,
-`decayed_score` and the full `score_factors` breakdown so every number
-is explainable.
+(`scoring.py` default 0.05 ≈ 14 h half-life, honeypot bonus +80).
+`/api/v1/threats` returns `score`, `decayed_score` and the full
+`score_factors` breakdown so every number is explainable.
+
+> **Known limitation:** the per-IP `risk_score` in `threat_detector.py`
+> (section 5b) uses its own constants (honeypot bonus +20, 24-hour half-life).
+> Both implementations are in use until one source of truth is chosen.
 
 **Security Copilot (Core Module 7)** — `GET /api/v1/copilot/<threat_id>`
 returns `{analysis, explanation, playbook}`. Commands like
@@ -250,8 +297,8 @@ bonus) into the same SQLite database, so hits stream and appear in
 | `/server-status` | Apache server-status |
 
 Requester fields are sanitized/bounded and threat rows are pruned to the
-newest 50 000. The standalone FastAPI variant (its own README, decoy table
-and 26 tests) remains in `honeypot backend/`.
+newest 50 000. The older standalone FastAPI honeypot was removed; the decoys
+above are the only honeypot implementation.
 
 **SSH decoy trap** — opt-in: `SSH_DECOY_ENABLED=1` starts a TCP listener
 (default port 2222) that records the source address as a `HONEYPOT_HIT`
@@ -298,9 +345,10 @@ score = round(base * exp(-lambda * hours_since_last_event))
   events targets a configured honeypot *destination* IP (`DST=` in the raw
   line). An IP merely appearing in `HONEYPOT_IPS` as a source gets nothing.
 * The score is capped at 100 **before** decay; decay can only lower it.
-* **Time decay** — `lambda` is per hour. The default is `ln(2)/24` ≈ 0.0289
-  (a 24-hour half-life). `lambda = 0` disables decay; negative, NaN or infinite
-  values are rejected (`ValueError` in the API, exit code 2 in the CLI).
+* **Time decay** — `lambda` is per hour. When `RISK_DECAY_LAMBDA` is empty the
+  default is `ln(2)/24` ≈ 0.0289 (a 24-hour half-life). `lambda = 0` disables
+  decay; negative, NaN or infinite values are rejected (`ValueError` in the
+  API, exit code 2 in the CLI).
 * **Reference time** — hours are measured from the IP's last event to the
   **newest real timestamp in the analyzed dataset**, *not* the wall clock, so
   old or demo logs do not decay to zero. Events with no usable timestamp
@@ -322,17 +370,21 @@ Auto-initialized by `init_db()`; path from `DB_PATH` (default
 
 ```sql
 logs     (id, timestamp, ip, user, action, log_type, raw_line)
-threats  (id, type, ip, severity, details, timestamp, risk_score, attempts)
+threats  (id, type, ip, severity, details, path, timestamp, risk_score, attempts, risk_factors)
 summary  (id, total_events, total_threats, critical_threats, unique_ips, created_at)
 ```
 
 `GET /api/v1/summary` computes live aggregates from `logs`/`threats`;
-`summary` keeps a per-upload snapshot for history.
+`summary` keeps a per-upload snapshot for history. The tables are not linked
+by foreign keys. Indexes: `idx_logs_ip`, `idx_logs_timestamp`,
+`idx_threats_ip`, `idx_threats_severity`.
 
-`attempts` is how many log events fed the rule (6 failed logins for a brute-force
-burst, 1 for a single exploit request) and is summed when `alert_manager` merges
-duplicate alerts. Databases created before this column existed are upgraded
-automatically by `init_db()` via `ALTER TABLE`.
+`path` is the requested path for web threats and decoy hits. `risk_factors` is
+a JSON list of the factors behind the score. `attempts` is how many log events
+fed the rule (6 failed logins for a brute-force burst, 1 for a single exploit
+request) and is summed when `alert_manager` merges duplicate alerts. Databases
+created before these columns existed are upgraded automatically by
+`init_db()` via `ALTER TABLE`.
 
 ## 7. Supported log formats (Core Module 1)
 
@@ -351,11 +403,26 @@ are collapsed into a single failure before counting.
 
 ## 8. Tests
 
+**293 tests in 16 files, all passing; coverage 93%** (1,550 statements, 116
+missed; Windows, Python 3.13.5, 30 November 2026). The suite takes about 3
+seconds on Linux and 10 to 14 seconds on Windows.
+
 ```bash
 cd backend
-python -m pytest            # 266 tests
+python -m pytest            # full backend suite
+python -m pytest tests/test_alert_manager.py -v
+python -m pytest tests/test_log_parser_basics.py -v
 python -m pytest tests/test_threats.py -k brute -v
+pip install pytest-cov
+python -m pytest --cov=src  # coverage
 ```
+
+Run the tests from `backend/` (`pytest.ini` sets `testpaths = tests`).
+
+The short parser edge-case guide is in
+[`tests/LOG_PARSER_TESTS.md`](tests/LOG_PARSER_TESTS.md).
+The alert prioritization, deduplication and payload cases are documented in
+[`tests/ALERT_MANAGER_TESTS.md`](tests/ALERT_MANAGER_TESTS.md).
 
 Coverage: regex parsing (all three formats + malformed input), brute-force
 threshold/window boundaries, SQLi/XSS/traversal payloads, spike/off-hour/scan
@@ -366,31 +433,39 @@ errors), schema migration, CLI color on/off/quiet behavior and the CLI
 end-to-end — plus scoring factors/time-decay exactness, copilot playbook
 safety (validated IPs, no execution primitives), every decoy route
 (isolation both directions, bounded attacker fields, retention),
-Socket.IO `threat_alert` emission, and the SSH trap (off by default,
-records hits, survives handler crashes).
+Socket.IO `threat_alert` emission, the SSH trap (off by default,
+records hits, survives handler crashes), the production `SECRET_KEY` check,
+and the alert_manager/copilot import regression.
+
+The lowest-covered module is `app.py` (81%).
 
 ## 9. Configuration (`.env`)
 
 `cp .env.example .env`, then edit. `.env` is gitignored because it can hold a
-real `SECRET_KEY`; `.env.example` is the tracked template. Every value below is
-also the built-in default, so the app runs with no `.env` at all.
+real `SECRET_KEY`; `.env.example` is the tracked template. Every setting has a
+built-in default except `SECRET_KEY`, which must be a real value when
+`FLASK_ENV=production`.
 
 ```
 DB_PATH=instance/logs.db     # SQLite location (relative to backend/)
 REPORTS_DIR=reports          # generated reports
 MAX_UPLOAD_MB=16             # POST /api/v1/upload cap
 ANALYSIS_THRESHOLD=5         # brute-force rule threshold
-RISK_DECAY_LAMBDA=           # risk decay per hour (empty = 24h half-life, 0 = off)
+RISK_DECAY_LAMBDA=           # risk decay per hour (empty = built-in default, 0 = off)
 HONEYPOT_IPS=                # honeypot destination IPs; sources hitting them get +20 risk
 HOST=127.0.0.1  PORT=5000    # API bind address
 FLASK_ENV=development        # development = reloader + Werkzeug debugger
-SECRET_KEY=...  # Flask secret (required when FLASK_ENV=production)
-RISK_DECAY_LAMBDA=0.05       # scoring time-decay rate per hour
+SECRET_KEY=change-me         # Flask secret; production refuses a missing/placeholder key
 SOCKETIO_ALLOWED_ORIGINS=*   # Socket.IO CORS origin(s)
 SSH_DECOY_ENABLED=0          # 1 = start the SSH decoy listener
 SSH_DECOY_PORT=2222          # decoy listen port
 SSH_DECOY_HOST=0.0.0.0       # decoy bind address
 ```
+
+**`RISK_DECAY_LAMBDA` default:** when empty, `threat_detector.py` uses a
+24-hour half-life (`ln(2)/24` ≈ 0.029 per hour) and `scoring.py` uses 0.05 per
+hour. Setting one value makes both use it. See the known limitation in
+section 4c.
 
 ## 10. Notes for team members
 
@@ -400,3 +475,4 @@ SSH_DECOY_HOST=0.0.0.0       # decoy bind address
 * Alert objects from `/api/v1/threats` already carry `badge`, `title`,
   `severity` and `attempts`, so the UI can render chips and an attempt counter
   without extra mapping.
+* Style: `flake8 src` must print nothing (settings in `.flake8`, also run in CI).
