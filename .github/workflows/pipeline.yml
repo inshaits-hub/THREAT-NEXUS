@@ -86,6 +86,10 @@ jobs:
           unzip -q ${{ runner.temp }}/artifact/threat-nexus-build.zip -d ${{ runner.temp }}/staging
           echo "Deployed to staging environment"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
 
   # ---------- Part C: Operations ----------
   production:
