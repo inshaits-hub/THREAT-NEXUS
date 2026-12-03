@@ -29,7 +29,7 @@
   var override = window.__LOG_ANALYZER_CONFIG__ || {};
 
   var metaBase = metaContent("api-base-url");
-  var BASE_URL = override.baseUrl || (metaBase && metaBase.trim()) || "/api/v1";
+  var BASE_URL = override.baseUrl || (metaBase && metaBase.trim()) || "https://insha-2ed64.containers.snapdeploy.app/api/v1";
   // Drop a trailing slash so callers can always do BASE_URL + "/summary".
   BASE_URL = BASE_URL.replace(/\/+$/, "");
 
