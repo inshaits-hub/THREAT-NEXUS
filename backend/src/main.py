@@ -185,7 +185,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def _row(label: str, value: str, color: bool, value_style: str = "") -> None:
     """Aligned ``label    : value`` line with an optionally colored value."""
     key = _paint("{:<20}: ".format(label), "dim", color)
-    print("  {}{}".format(key, _paint(value, value_style, color) if value_style else value))
+    print("{}{}".format(key, _paint(value, value_style, color) if value_style else value))
 
 
 def _print_summary(
