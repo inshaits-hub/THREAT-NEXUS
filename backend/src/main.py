@@ -184,8 +184,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def _row(label: str, value: str, color: bool, value_style: str = "") -> None:
     """Aligned ``label    : value`` line with an optionally colored value."""
-    key = _paint("{:<20}: ".format(label), "dim", color)
-    print("{}{}".format(key, _paint(value, value_style, color) if value_style else value))
+    key = _paint(f"{label:<20}: ", "dim", color)
+    print(f"{key}{_paint(value, value_style, color) if value_style else value}")
 
 
 def _print_summary(
@@ -219,9 +219,7 @@ def _print_summary(
     )
 
     breakdown = " | ".join(
-        "{} {}".format(
-            _paint(name, _severity_style(name), color), severity.get(name, 0)
-        )
+        f"{_paint(name, _severity_style(name), color)} {severity.get(name, 0)}"
         for name in ("CRITICAL", "HIGH", "MEDIUM", "LOW")
     )
     _row(
@@ -249,7 +247,7 @@ def _print_summary(
     print(_paint("-" * RULE_WIDTH, "cyan", color))
     print(
         _paint(
-            "  TOP ALERTS (showing {} of {})".format(min(top, len(alerts)), len(alerts)),
+            f"  TOP ALERTS (showing {min(top, len(alerts))} of {len(alerts)})",
             "bold",
             color,
         )
